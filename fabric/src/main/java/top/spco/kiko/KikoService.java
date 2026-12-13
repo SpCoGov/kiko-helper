@@ -1,0 +1,499 @@
+package top.spco.kiko;
+
+import top.spco.kiko.ai.KikoWorkers;
+import top.spco.kiko.config.KikoAiConfig;
+import top.spco.kiko.config.KikoSettings;
+import top.spco.kiko.config.KikoStorage;
+import top.spco.kiko.config.KikoTelemetry;
+import top.spco.kiko.session.KikoConversations;
+import top.spco.kiko.tool.KikoTools;
+import top.spco.kiko.web.KikoWebServer;
+import top.spco.kiko.world.KikoBlockInteract;
+import top.spco.kiko.world.KikoNavigator;
+import top.spco.kiko.world.KikoVillagers;
+import top.spco.kiko.world.KikoWorld;
+import com.mojang.logging.LogUtils;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.permissions.Permissions;
+import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.phys.Vec3;
+import org.slf4j.Logger;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
+
+/**
+ * 麦泽核心服务生命周期管理器。
+ *
+ * <p>负责加载与热重载 {@code service.toml}、维护 Kiko 实体在服存活与自动复活、联动 LuckPerms 权限与样式监听，
+ * 以及启停内嵌 Web 管理面板并桥接服务端主线程状态查询。
+ */
+public final class KikoService {
+    private static final Logger LOG = LogUtils.getLogger();
+    private volatile KikoSettings settings;
+    private CompletableFuture<Runnable> permissions;
+    private Runnable activePermissionsRelease;
+    private final List<AutoCloseable> lpSubscriptions = new ArrayList<>();
+    private String lastSpawnError;
+    private KikoWebServer webServer;
+    private final KikoWebServer.UserCacheReader userCache = new KikoWebServer.UserCacheReader();
+
+    public void prepareConfig(String modId) {
+        try {
+            KikoSettings.onReload(this::reloadSettingsIfOpen);
+            KikoSettings.register(modId);
+        } catch (IOException | RuntimeException failure) {
+            LOG.error("无法注册麦泽服务配置 {}", KikoSettings.PATH, failure);
+        }
+    }
+
+    private void reloadSettingsIfOpen() {
+        var previous = settings;
+        if (previous == null) return;
+        try {
+            var reloaded = KikoSettings.load();
+            settings = reloaded;
+            var srv = webServer;
+            if (srv != null && (!reloaded.web().enabled()
+                || !Objects.equals(previous.web().adminToken(), reloaded.web().adminToken()))) {
+                srv.clearSessions();
+            }
+        } catch (IOException | RuntimeException failure) {
+            LOG.warn("重新加载麦泽服务配置失败 {}", KikoSettings.PATH, failure);
+        }
+    }
+
+    private KikoSettings.Web latestWeb() {
+        try {
+            return KikoSettings.load().web();
+        } catch (IOException | RuntimeException ignored) {
+            var current = settings;
+            return current != null ? current.web() : KikoSettings.Web.DEFAULT;
+        }
+    }
+
+    public void open(MinecraftServer server, KikoConversations chats) {
+        try {
+            settings = KikoSettings.load();
+            registerLuckPermsStyleWatcher(server);
+            maintain(server);
+            if (settings.web().enabled()) startWeb(server, chats, settings.web());
+        } catch (IOException invalid) {
+            settings = null;
+            LOG.error("无法加载麦泽服务配置 {}", KikoSettings.PATH, invalid);
+        }
+    }
+
+    public boolean enabled() { return settings != null && settings.enabled(); }
+
+    private boolean ensurePlayer(MinecraftServer server, boolean respawnNow) throws IOException {
+        var player = KikoPlayer.online(server);
+        if (player != null) {
+            if (player.hasSession()) {
+                if (player.readyToRespawn() || (respawnNow && player.isDeadOrDying())) {
+                    player.respawn(server, spawnPoint(server));
+                    var respawned = KikoPlayer.online(server);
+                    if (respawned != null && respawned.hasSession()) respawned.refreshExternalDisplayStyle();
+                }
+                return true;
+            }
+            player.leave();
+            releaseActivePermissions();
+        }
+        Runnable release = null;
+        if (permissions != null) {
+            if (!permissions.isDone()) return false;
+            var loaded = permissions;
+            permissions = null;
+            release = loaded.join();
+        }
+        boolean spawnedOk = false;
+        try {
+            KikoPlayer.checkAvailable(server);
+            if (release == null && activePermissionsRelease == null && FabricLoader.getInstance().isModLoaded("luckperms")) {
+                permissions = LpBridge.saveAndLoadMainKiko();
+                return false;
+            }
+            KikoPlayer.spawn(server, spawnPoint(server));
+            if (release != null) {
+                releaseActivePermissions();
+                activePermissionsRelease = release;
+                release = null;
+            }
+            spawnedOk = true;
+            return true;
+        } finally {
+            if (!spawnedOk && release != null) release.run();
+        }
+    }
+
+    private KikoSettings.Spawn spawnPoint(MinecraftServer server) {
+        KikoSettings.Spawn point = settings.spawn();
+        if (point != null) return point;
+        var spawn = server.getRespawnData();
+        var pos = Vec3.atBottomCenterOf(spawn.pos());
+        return new KikoSettings.Spawn(spawn.dimension().identifier().toString(), pos.x, pos.y, pos.z,
+            spawn.yaw(), spawn.pitch());
+    }
+
+    public void tick(MinecraftServer server) {
+        if (!enabled()) {
+            if (KikoPlayer.online(server) != null || !KikoPlayer.onlineWorkers(server).isEmpty()) {
+                stopFakePlayer(server);
+            }
+            return;
+        }
+        var player = KikoPlayer.online(server);
+        if ((permissions != null && permissions.isDone())
+            || (lastSpawnError == null && player != null && player.hasSession() && player.readyToRespawn())
+            || server.getTickCount() % 100 == 0) {
+            maintain(server);
+        }
+    }
+
+    private void maintain(MinecraftServer server) {
+        if (!enabled()) return;
+        try {
+            if (ensurePlayer(server, false)) lastSpawnError = null;
+        } catch (IOException | RuntimeException failure) {
+            String reason = failure.toString();
+            if (!reason.equals(lastSpawnError)) LOG.error("无法生成 Kiko，将重试", failure);
+            lastSpawnError = reason;
+        }
+    }
+
+    public void close(MinecraftServer server) {
+        closeLuckPermsStyleWatcher();
+        stopWeb();
+        stopFakePlayer(server);
+    }
+
+    private void stopFakePlayer(MinecraftServer server) {
+        KikoVillagers.close();
+        KikoBlockInteract.close();
+        KikoNavigator.close();
+        if (permissions != null) {
+            permissions.thenAccept(Runnable::run);
+            permissions = null;
+        }
+        KikoWorkers.evacuateAllOnlineWorkers(server);
+        var player = KikoPlayer.online(server);
+        if (player != null) player.leave();
+        releaseActivePermissions();
+        lastSpawnError = null;
+    }
+
+    private void releaseActivePermissions() {
+        var release = activePermissionsRelease;
+        activePermissionsRelease = null;
+        if (release != null) {
+            try { release.run(); } catch (RuntimeException ignored) {}
+        }
+    }
+
+    public static boolean shouldRefreshForUserRecalculate(UUID userId) {
+        return KikoPlayer.ID.equals(userId);
+    }
+
+    private void registerLuckPermsStyleWatcher(MinecraftServer server) {
+        closeLuckPermsStyleWatcher();
+        if (!FabricLoader.getInstance().isModLoaded("luckperms")) return;
+        try {
+            var refreshPending = new AtomicBoolean(false);
+            Runnable scheduleRefresh = () -> {
+                if (!refreshPending.compareAndSet(false, true)) return;
+                server.execute(() -> {
+                    refreshPending.set(false);
+                    if (server.isStopped() || !enabled()) return;
+                    var main = KikoPlayer.online(server);
+                    if (main != null && main.hasSession()) main.refreshExternalDisplayStyle();
+                    KikoWorkers.syncOnlineWorkerGroups(server);
+                    for (KikoPlayer worker : KikoPlayer.onlineWorkers(server)) {
+                        if (worker.hasSession()) worker.refreshExternalDisplayStyle();
+                    }
+                });
+            };
+            lpSubscriptions.addAll(LpBridge.subscribeRecalculations(scheduleRefresh));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void closeLuckPermsStyleWatcher() {
+        for (AutoCloseable sub : lpSubscriptions) {
+            try { sub.close(); } catch (Exception ignored) {}
+        }
+        lpSubscriptions.clear();
+    }
+
+    /**
+     * 隔离 LuckPerms 可选依赖的权限加载与事件总线订阅（内部保留全限定类名，避免未安装 LuckPerms 时触发类加载错误）。
+     */
+    private static final class LpBridge {
+        static CompletableFuture<Runnable> saveAndLoadMainKiko() {
+            var users = net.luckperms.api.LuckPermsProvider.get().getUserManager();
+            return users.savePlayerData(KikoPlayer.ID, KikoPlayer.NAME)
+                .thenCompose(ignored -> users.loadUser(KikoPlayer.ID, KikoPlayer.NAME))
+                .thenApply(user -> () -> users.cleanupUser(user));
+        }
+
+        static List<AutoCloseable> subscribeRecalculations(Runnable onChange) {
+            var bus = net.luckperms.api.LuckPermsProvider.get().getEventBus();
+            return List.of(
+                bus.subscribe(net.luckperms.api.event.user.UserDataRecalculateEvent.class, event -> {
+                    if (shouldRefreshForUserRecalculate(event.getUser().getUniqueId())) {
+                        onChange.run();
+                    }
+                }),
+                bus.subscribe(net.luckperms.api.event.group.GroupDataRecalculateEvent.class, event -> onChange.run())
+            );
+        }
+    }
+
+    public int setEnabled(CommandSourceStack source, boolean enabled) {
+        if (settings == null) return fail(source, "世界或麦泽配置尚未就绪，请检查服务端日志。");
+        var server = source.getServer();
+        try {
+            if (enabled != enabled()) save(new KikoSettings(enabled, settings.spawn(), latestWeb()));
+            boolean spawned = enabled && ensurePlayer(server, true);
+            if (!enabled) stopFakePlayer(server);
+            KikoMessages.send(source, !enabled ? KikoMessages.info("麦泽服务已停用。")
+                : spawned ? KikoMessages.success("麦泽服务已启用，Kiko 已就位。")
+                : KikoMessages.info("麦泽服务已启用，正在加载 Kiko 的权限资料…"));
+            return 1;
+        } catch (IOException | RuntimeException failure) {
+            LOG.error("麦泽服务切换失败", failure);
+            String message = enabled && enabled() ? "麦泽服务已启用，Kiko 上线或复活失败，将重试。" : "麦泽服务切换失败。";
+            return fail(source, message + failure.getMessage());
+        }
+    }
+
+    public int setSpawn(CommandSourceStack source, Vec3 pos) {
+        if (settings == null) return fail(source, "世界或麦泽配置尚未就绪，请检查服务端日志。");
+        BlockPos blockPos = BlockPos.containing(pos);
+        if (!source.getLevel().isInWorldBounds(blockPos)) return fail(source, "出生点超出世界范围。");
+        if (!source.getLevel().getWorldBorder().isWithinBounds(blockPos)) return fail(source, "出生点超出世界边界。");
+        if (source.getPlayer() != null
+            && !source.permissions().hasPermission(Permissions.COMMANDS_ADMIN)
+            && !source.getLevel().isLoaded(blockPos)) {
+            return fail(source, "目标位置区块尚未加载，请先走到附近再设置出生点。");
+        }
+        var rotation = source.getRotation();
+        try {
+            var spawn = new KikoSettings.Spawn(source.getLevel().dimension().identifier().toString(),
+                pos.x, pos.y, pos.z, rotation.y, rotation.x);
+            save(new KikoSettings(enabled(), spawn, latestWeb()));
+            String coords = String.format(Locale.ROOT, "(%.1f, %.1f, %.1f)", pos.x, pos.y, pos.z);
+            KikoMessages.send(source, KikoMessages.success("已设置 Kiko 下次生成位置：")
+                .append(KikoMessages.styled(spawn.dimension() + " " + coords, KikoMessages.SKY)));
+            return 1;
+        } catch (IOException | IllegalArgumentException failure) {
+            return fail(source, "无法保存出生点：" + failure.getMessage());
+        }
+    }
+
+    public int webInfo(CommandSourceStack source) {
+        if (settings == null) return fail(source, "世界或麦泽配置尚未就绪，请检查服务端日志。");
+        if (webServer == null) {
+            if (!settings.web().enabled()) {
+                KikoMessages.send(source, KikoMessages.warn(
+                    "麦泽网页管理面板已在 config/kiko/service.toml 中停用（web_enabled = false），修改后重启生效。"));
+                return 1;
+            }
+            return fail(source, "麦泽网页管理面板未能启动，请检查 config/kiko/service.toml 中的监听地址和端口（"
+                + settings.web().host() + ":" + settings.web().port() + "）是否被占用及服务端日志。");
+        }
+        String code = webServer.issueOneTimeCode();
+        var addr = webServer.address();
+        String endpoint = addr.getHostString() + ":" + addr.getPort();
+        if (source.getPlayer() == null) {
+            KikoMessages.send(source, KikoMessages.info("管理面板监听于 ")
+                .append(KikoMessages.styled(endpoint, KikoMessages.SKY))
+                .append(KikoMessages.styled(" · 5 分钟一次性登录码：", KikoMessages.TEXT))
+                .append(KikoMessages.styled(code, KikoMessages.CYAN)));
+            return 1;
+        }
+        var message = KikoMessages.header("Web 管理面板", null)
+            .append("\n")
+            .append(KikoMessages.styled("  监听地址：", KikoMessages.MUTED))
+            .append(KikoMessages.styled(endpoint, KikoMessages.SKY))
+            .append("\n")
+            .append(KikoMessages.styled("  一次性登录码：", KikoMessages.MUTED))
+            .append(KikoMessages.copyBadge(code, code, KikoMessages.CYAN, "点击复制一次性登录码"))
+            .append(KikoMessages.styled("（点击复制，5 分钟内有效）", KikoMessages.MUTED));
+        KikoMessages.send(source, message);
+        return 1;
+    }
+
+    private void startWeb(MinecraftServer server, KikoConversations chats, KikoSettings.Web web) {
+        stopWeb();
+        try {
+            webServer = new KikoWebServer(web.host(), web.port(), createWebBackend(server, chats));
+            LOG.info("麦泽网页管理面板已启动：{}:{}", webServer.address().getHostString(), webServer.address().getPort());
+        } catch (IOException | RuntimeException failure) {
+            webServer = null;
+            LOG.error("无法启动麦泽网页管理面板 {}:{}", web.host(), web.port(), failure);
+        }
+    }
+
+    private void stopWeb() {
+        if (webServer != null) {
+            try { webServer.close(); }
+            catch (RuntimeException ignored) { }
+            webServer = null;
+        }
+    }
+
+    private KikoWebServer.Backend createWebBackend(MinecraftServer server, KikoConversations chats) {
+        Path gameDir = FabricLoader.getInstance().getGameDir();
+        Path userCacheFile = gameDir.resolve("usercache.json");
+        return new KikoWebServer.Backend() {
+            private volatile KikoWebServer.LiveSnapshot lastLiveSnapshot;
+
+            @Override
+            public String adminToken() {
+                var s = settings;
+                return s == null ? "" : s.web().adminToken();
+            }
+
+            @Override
+            public Path configFile() {
+                return chats.configFile();
+            }
+
+            @Override
+            public KikoStorage.Paths storagePaths() {
+                Path worldRoot = server.getWorldPath(LevelResource.ROOT);
+                Path quotaSnapshot = null;
+                try {
+                    if (Files.isRegularFile(chats.configFile())) {
+                        quotaSnapshot = KikoAiConfig.load(chats.configFile()).quotaSnapshot();
+                    }
+                } catch (IOException ignored) {
+                }
+                return new KikoStorage.Paths(
+                    gameDir,
+                    KikoConversations.historyPath(server),
+                    KikoTools.configuredPath("KIKO_MEMORY_DB", Path.of("kiko-memory.sqlite3")),
+                    chats.configFile().getParent(),
+                    quotaSnapshot,
+                    worldRoot.resolve("syncmatica"),
+                    gameDir.resolve("logs")
+                );
+            }
+
+            @Override
+            public KikoWebServer.LiveSnapshot liveSnapshot() {
+                var prev = lastLiveSnapshot;
+                var fallback = prev != null
+                    ? new KikoWebServer.LiveSnapshot("读取中", enabled(), prev.onlinePlayers(), prev.onlineFakePlayers(), prev.jobs(), prev.onlineOwners())
+                    : new KikoWebServer.LiveSnapshot("读取中", enabled(), 0, 0, List.of(), Set.of());
+                var snap = runOnServer(server, () -> {
+                    int realPlayers = 0;
+                    int fakePlayers = 0;
+                    Set<String> onlineOwners = new LinkedHashSet<>();
+                    for (var player : server.getPlayerList().getPlayers()) {
+                        onlineOwners.add(player.getUUID().toString());
+                        if (player instanceof KikoPlayer) continue;
+                        if (KikoWorld.isCarpetFakePlayer(player)) fakePlayers++;
+                        else realPlayers++;
+                    }
+                    return new KikoWebServer.LiveSnapshot(
+                        KikoConversations.serviceStatus(server, enabled()),
+                        enabled(),
+                        realPlayers,
+                        fakePlayers,
+                        chats.liveJobs(server),
+                        onlineOwners
+                    );
+                }, fallback);
+                if (!"读取中".equals(snap.serviceStatus())) {
+                    lastLiveSnapshot = snap;
+                }
+                return snap;
+            }
+
+            @Override
+            public boolean cancelJob(String owner) {
+                return runOnServer(server, () -> chats.cancelByAdmin(server, owner), false);
+            }
+
+            @Override
+            public String manageSkill(String action, String name, String description, String instructions) {
+                return manageSkill(action, name, description, instructions, null);
+            }
+
+            @Override
+            public String manageSkill(String action, String name, String description, String instructions,
+                                      List<String> allowedUsers) {
+                return runOnServer(server, () -> chats.manageSkillByAdmin(action, name, description, instructions, allowedUsers),
+                    "服务端主线程繁忙，请稍后再试。");
+            }
+
+            @Override
+            public Map<String, String> knownPlayerNames() {
+                var merged = new HashMap<>(userCache.read(userCacheFile));
+                Map<String, String> online = runOnServer(server, () -> {
+                    var map = new HashMap<String, String>();
+                    for (var p : server.getPlayerList().getPlayers()) {
+                        map.put(p.getUUID().toString().toLowerCase(Locale.ROOT), p.getGameProfile().name());
+                    }
+                    return map;
+                }, Map.of());
+                merged.putAll(online);
+                return merged;
+            }
+
+            @Override
+            public KikoTelemetry liveChatTelemetry(long chatId) {
+                return runOnServer(server, () -> chats.activeChatTelemetry(chatId), null);
+            }
+        };
+    }
+
+    /**
+     * 在服务端主线程执行只读或管理回调并等待最多 3 秒，超时或中断时安全降级为兜底返回值。
+     */
+    private static <T> T runOnServer(MinecraftServer server, Supplier<T> action, T fallback) {
+        if (server.isSameThread()) return action.get();
+        var active = new AtomicBoolean(true);
+        var future = CompletableFuture.supplyAsync(() -> active.get() ? action.get() : fallback, server);
+        try {
+            return future.get(3, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            active.set(false);
+            future.cancel(false);
+            Thread.currentThread().interrupt();
+            return fallback;
+        } catch (Exception failed) {
+            active.set(false);
+            future.cancel(false);
+            return fallback;
+        }
+    }
+
+    private void save(KikoSettings next) throws IOException {
+        next.save();
+        settings = next;
+    }
+
+    private static int fail(CommandSourceStack source, String message) {
+        KikoMessages.send(source, KikoMessages.error(message));
+        return 0;
+    }
+}

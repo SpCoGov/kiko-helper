@@ -1,0 +1,277 @@
+# Kiko Helper
+
+Kiko Helper 是用于 Minecraft Java 26.3 的纯服务端 Fabric 模组，无需客户端安装。启用后，模组会在服务器内维护常驻实体「麦泽（Kiko）」，玩家在公屏提及「麦泽」或 `Kiko`，或通过 `/kiko` 命令即可交互，处理寻路移动、仓库盘点、潜影盒存取、配方计算与物品合成、投影缺料核对及 Carpet 假人控制等工作。
+
+模型接口同时兼容 OpenAI Responses API、Anthropic Messages API 与 Google Gemini API。
+
+## 功能特性
+
+- **常驻实体与自动寻路**：独立 UUID 与 Mojang 签名皮肤，具备死亡自动重生、断线重连及防刷屏豁免机制；内置服务端异步 A\* 寻路，支持单目标前往与多节点按顺序连续途经（后台跨节点预拼接不间断过弯），涵盖开门、爬梯、涉水、跨沟跳跃，主动规避岩浆与敌对生物，并对远距离目标自动分段寻路。
+- **仓库管理与物品流转**：可将单箱或复合三维区域（多选区合并与扣减）登记为仓库并绑定多组别名与可用工作台（支持按坐标配置或自动扫描仓库选区），自动校验重名与选区重叠；提供整仓盘点、容器存取、免放置读写潜影盒、容器与潜影盒批量互转，以及按原版抛物线物理模型将物品投掷至指定坐标或玩家脚边。
+- **种子世界生成搜索（免区块加载）**：直接复用本服世界生成器与种子在后台线程纯数学计算结构坐标（涵盖全维度原版及数据包结构、下界要塞与堡垒遗迹同网格权重竞争、筛选带鞘翅船的末地城 / 带地下室的雪屋 / 多十字路口下界要塞、搜索 128 格挂机球多联女巫小屋/神殿中心）、生物群系（含地表预估高度与跨维度坐标换算）、史莱姆区块（周围区块字符图、2×2 / 3×3 连片方阵与 128 格最佳挂机中心）及装饰地物（按独立特征种子秒算紫水晶洞与多联紫水晶洞中心、含钻/含煤化石、沙漠水井及刷怪笼高概率候选点），全程零区块生成、零存档膨胀且不向外泄露原始数字种子。
+- **世界状态读取、村民交易与合成**：提供区域方块扫描、方块状态与方块实体批量读取（告示牌正反面文本、讲台书页、熔炉/漏斗/合成器状态、比较器信号等），以及周围实体扫描与详情查询；支持按区域列出村民、按买卖商品/附魔/价格精准筛选村民交易项、严格复用原版机制与村民/流浪商人交易（同步占用 `isTrading` 状态、完整触发折扣、断货补货与升级经验），以及对未交易村民透视 1–5 级交易并在校验职业交易表范围后连续刷新（类 Visible Traders + Trade Cycling）；支持获取可用工作台与切石机列表、递归折算备料清单，并消耗麦泽自身背包材料完成工作台合成或切石机制作。
+- **模组联动与服务端命令**：集成 Syncmatica 查询共享投影及现场缺料统计；集成 Carpet 控制假人上下线、移动及双向物品交接；代执行服务端命令时严格继承提问玩家自身的权限等级。
+- **会话调度与模型路由**：按玩家隔离对话历史、待办队列与中途引导（Steer）通道，任务执行期间补充的说明会在下一轮自动并入当前任务；多人并发请求控制麦泽实体移动或存取合成物品时按 FIFO 租约自动排队（纯查询请求完全并行）；超长上下文按阈值自动归纳为中文摘要；任务模型默认从基础档起步，仅由模型根据客观任务复杂度在首轮或执行中途自主决定是否升档；内置纯 Java 多语言 Minecraft Wiki 查询工具（默认中文，支持英文、文言等分站）及模型端联网搜索开关。
+- **Web 管理面板**：内置后台管理页面，供管理员查看实时运行任务、全服对话与工具调用记录、Token 用量趋势、本地单价估算与官方账单对账、Skill 状态及数据库占用。
+- **阶段耗时诊断**：对话调用轨迹展示 Token 计数、模型请求、工具执行、实体排队、服务器调度、世界动作等待和结果保存的起止时间与耗时，进行中的阶段随自动刷新更新。阶段记录写入对话数据库，服务端日志输出「麦泽计时」起止记录及网络重试原因。嵌套或并行阶段不可直接相加；模型请求无法进一步区分服务商内部排队与推理耗时，旧记录也无法补出未采集的阶段。
+- **读取指定会话**：所有玩家（含聊天桥用户）可向麦泽提供完整玩家名和会话 ID，例如「麦泽，读取 SpCo 的会话 #123」。麦泽通过 `assistant_ext` 工具包中的 `read_chat` 校验两者匹配后分页读取提问与回复（每页 5 轮，第一页最新），不需要管理员权限，也不会切换或修改原会话。历史内容仅作参考资料。
+
+## 构建与部署
+
+构建依赖 **Java 25**（仓库内附 Gradle 9.5.0 Wrapper）：
+
+```sh
+./fabric/gradlew -p fabric build
+```
+
+Windows PowerShell：
+
+```powershell
+.\fabric\gradlew.bat -p fabric build
+```
+
+构建过程会自动执行 `:javaChecks` 自检测试。构建完成后，将 `fabric/build/libs/kiko-helper-0.1.24.jar` 放入服务端 `mods/` 目录即可。
+
+**服务端前置依赖**：
+- Fabric Loader `>= 0.19.5`、Fabric API `0.165.2+26.3`
+- Syncmatica `>= 0.3.20`
+- Carpet `26.3`
+
+SQLite JDBC 驱动、Forge Config API Port `26.3.1` 以及默认 Skill 均已内嵌至模组 JAR，无需额外部署。
+
+## 配置说明
+
+首次启动服务端后，将在 `config/kiko/` 下生成 `ai.toml` 与 `service.toml`（若存在旧版 `.properties` 配置文件会自动迁移并保留原文件备份）。
+
+### 1. 模型与接口配置（`config/kiko/ai.toml`）
+
+`ai.toml` 保存后将在下一项任务直接生效，无需重启服务端（兼容读取旧版驼峰键名 `compactThresholdTokens`、`historyTurns`、`conversationIdleMinutes`、`subagentModels`）：
+
+```toml
+# 可选：当前启用的供应商配置组名称（如 "openai_main"、"claude"、"gemini"）；留空则直接使用顶层配置
+active_profile = ""
+
+# 接口协议：openai、anthropic 或 gemini
+provider = "openai"
+base_url = "https://api.openai.com/v1/"
+# 可选 HTTP 代理：留空自动读取 HTTPS_PROXY / HTTP_PROXY 环境变量与系统代理；填 direct 强制直连；或填如 "http://127.0.0.1:7890"
+proxy = ""
+api_key = ""
+default_model = ""
+
+# 模型端联网搜索与内置 Minecraft Wiki 查询开关（默认中文，支持其他语言分站）
+web_search = true
+mcw_wiki = true
+
+# 推理强度（留空使用模型默认值；可选 none/minimal/low/medium/high/xhigh/max，视模型而定）
+reasoning_effort = ""
+# 单次模型回复输出上限（包含推理 token；0 表示不限制，默认 0）
+max_output_tokens = 0
+# 单次任务工具调用上限（0 表示不限制）
+max_tool_calls = 0
+# 允许同时调度的工作分身（Kiko_xxx）上限（0 表示停用，默认 4）
+max_workers = 4
+
+# 触发上下文压缩的输入 Token 阈值、附带的近期原文轮数（0-50）、空闲自动新开对话间隔（分钟）
+compact_threshold_tokens = 90000
+history_turns = 5
+conversation_idle_minutes = 10
+
+# 模型梯队（按能力由低到高排列，default_model 自动排在首位；用于首轮路由与中途升档）
+models = []
+# 并行只读子代理使用的两个模型 ID（留空则沿用主模型）
+subagent_models = []
+
+# 可选：OpenAI 官方用量与账单查询凭据，或本地快照路径
+openai_project_id = ""
+openai_admin_key = ""
+quota_snapshot = ""
+
+[context_window_tokens]
+# 可选，仅用于侧栏与 /kiko context 计算总窗口占比，例如：
+# "gpt-5" = 128000
+```
+
+**多供应商配置组切换（可选）**：可在同一个 `ai.toml` 中定义多个 `[组名]`（或 `[profiles.组名]`）段落，仅需修改顶层 `active_profile` 即可一键切换供应商，保存后下一项任务立即生效：
+
+```toml
+active_profile = "claude"
+proxy = "http://127.0.0.1:7890"
+compact_threshold_tokens = 90000
+history_turns = 5
+
+[openai_main]
+provider = "openai"
+base_url = "https://api.openai.com/v1/"
+api_key = "sk-..."
+default_model = "gpt-5-mini"
+models = ["gpt-5-mini", "gpt-5"]
+
+[claude]
+provider = "anthropic"
+api_key = "sk-ant-..."
+default_model = "claude-sonnet-4-5"
+models = ["claude-haiku-4-5", "claude-sonnet-4-5"]
+subagent_models = ["claude-haiku-4-5", "claude-haiku-4-5"]
+
+[gemini_proxy]
+provider = "gemini"
+base_url = "http://127.0.0.1:8045"
+api_key = "proxy-key"
+default_model = "gemini-2.5-pro"
+```
+
+> 启用配置组时，`provider`、`base_url`（省略时按组内 `provider` 自动采用官方默认地址）、`api_key`、`default_model`、`models`、`subagent_models`、`reasoning_effort` 与 OpenAI 账单凭据按组严格隔离，互不串用；`proxy`、`web_search`、`mcw_wiki`、`max_*` 与上下文压缩参数默认继承顶层全局值，也可在组内单独覆盖。
+
+**接入 Anthropic（Claude）时**，将 `provider` 设为 `"anthropic"`，`base_url` 填写 `"https://api.anthropic.com/v1/"`（省略时自动默认此地址；若使用反向代理或第三方网关，需保留 `/v1` 路径前缀），并将 `default_model`、`models`、`subagent_models` 替换为对应的 Claude 模型 ID。Anthropic 协议不支持 `none` 与 `minimal` 两档 `reasoning_effort`。
+
+**接入 Google Gemini 时**，将 `provider` 设为 `"gemini"`：
+- 官方接口：`base_url = "https://generativelanguage.googleapis.com/v1beta/"`（省略 `base_url` 时默认采用此地址）。
+- 反向代理或第三方网关：将 `base_url` 填为对应地址（不带 `/v1beta` 时会自动补全），并填写密钥与模型 ID。模组会自动对工具 Schema 做兼容清洗、完整保留多轮 `thoughtSignature` 思维签名，并将 `web_search` 拆分为独立的 Google Search Grounding 子请求以避免与本地函数工具冲突。
+
+OpenAI、Anthropic 或 Gemini 中转站的输入 Token 计数接口返回 404 或 405 时，同一地址、协议和模型的任务及侧栏会共享这一结果一小时。期间使用本地估算判断是否达到压缩阈值，达到阈值时照常整理可压缩的历史记录。一小时后，下次计数会重新尝试该接口。
+
+### 2. 服务状态与 Web 面板配置（`config/kiko/service.toml`）
+
+首次安装默认停用麦泽服务。管理员进服后可通过 `/kiko spawnpoint` 设置出生点，再执行 `/kiko start` 启用服务。
+
+Web 管理面板的监听参数同样位于 `service.toml`（修改监听地址或端口需重启服务端生效）：
+
+```toml
+web_enabled = true
+web_host = "0.0.0.0"
+web_port = 9910
+web_admin_token = ""
+```
+
+- 管理员在游戏内执行 `/kiko web` 可查看面板访问地址并生成 **5 分钟有效的一次性登录码**。
+- 如需启用固定密码登录，可在 `web_admin_token` 中填写不少于 16 位的可见 ASCII 字符串；留空则仅允许一次性登录码登录（连续输错 5 次按 IP 临时限流）。
+
+### 3. 数据存储位置
+
+- **对话历史、压缩摘要与调用遥测**：保存在当前世界存档目录下的 `kiko-chats.sqlite3`。
+- **共享地标、容器别名与仓库区域**：默认保存在服务端工作目录的 `kiko-memory.sqlite3`（可通过环境变量 `KIKO_MEMORY_DB` 自定义路径）。
+
+## 游戏内命令
+
+公屏消息包含 `麦泽` 或 `Kiko`（不区分大小写）即可触发对话并在公屏收到回复；使用 `/kiko` 系列命令（含 `/kiko <内容>` 与 `/kiko enqueue <内容>`）交互时，所有结果与状态均通过带彩色排版与点击交互的**私有系统消息**仅向命令执行者展示（后台任务实时进度同步显示在快捷栏上方 ActionBar）。除服务启停、Web 登录码生成、`/kiko goto` 手动指派移动与 `/kiko warehouse show` 粒子展示仅限管理员外，其余命令（含 `/kiko warehouse` 列表、`/kiko spawnpoint` 与 `/kiko skill`）对所有玩家开放：
+
+| 命令 | 说明 |
+| :--- | :--- |
+| `/kiko start` / `/kiko stop` | 启用或停用麦泽服务（仅管理员）。停用后麦泽下线并中断正在执行的任务。 |
+| `/kiko web` | 查看 Web 管理面板地址并生成一次性登录码（仅管理员）。 |
+| `/kiko goto <x y z> [range]` | 指派麦泽寻路前往目标坐标，可选到达容差 `0~16` 格；若麦泽正在执行玩家任务则自动排入移动队列（仅管理员）。 |
+| `/kiko goto route <节点列表>` | 指派麦泽按顺序依次经过多个节点（以 `,`、`;` 或 `->` 分隔，如 `10 64 0, 25 64 0, 25 64 18 @2`，支持 `~` 相对坐标；仅管理员）。 |
+| `/kiko goto stop` | 停止麦泽当前的自动寻路移动或取消排队中的移动指令（仅管理员）。 |
+| `/kiko spawnpoint [x y z]` | 设置麦泽上线与死亡重生时的坐标及朝向（所有玩家可用）。 |
+| `/kiko <内容>` | 向麦泽发送消息或交办任务。 |
+| `/kiko steer <补充内容>` | 在任务执行中途补充条件或修正方向，下一轮直接并入当前任务。 |
+| `/kiko enqueue <内容>` | 将新任务加入个人待办队列（上限 16 条）。 |
+| `/kiko progress` / `/kiko queue [序号]` | 查看个人当前任务的执行状态或待办队列内容。 |
+| `/kiko cancel` | 取消个人正在执行的任务并清空待办队列。 |
+| `/kiko model` | 查看默认模型、当前正在使用的模型及已配置的模型梯队。 |
+| `/kiko new`（或 `clear`） | 开启新对话（原对话保留在历史记录中）。 |
+| `/kiko resume [编号]` | 不带编号时列出最近对话；指定编号则恢复对应历史对话。 |
+| `/kiko history [关键词]` | 按关键词检索个人历史对话。 |
+| `/kiko transcript [页码]` | 分页查看当前对话的完整消息记录。 |
+| `/kiko delete <编号>` | 删除个人指定的历史对话。 |
+| `/kiko compact` / `/kiko context` | 手动将已完成轮次归纳进摘要 / 查看当前对话的 Token 占用明细。 |
+| `/kiko scoreboard [gold\|blue\|pink\|green\|on\|off]` | 切换个人右侧麦泽状态侧栏的显示状态，或选择配色（金色 / 蓝色 / 粉色 / 绿色，随玩家数据持久化）。 |
+| `/kiko skill list\|reload\|enable\|disable\|delete` | 查看、热重载、启用、停用或删除 `config/kiko/skills/` 下的技能。 |
+| `/kiko skill scope <技能名> [玩家名\|UUID\|@s\|all]` | 查看或设置技能仅在指定用户的对话中生效（填 `@s` 设为仅自己，填 `all` 恢复对所有用户生效）。 |
+| `/kiko warehouse`（或 `warehouses` / `warehouse list`） | 列出全部已登记仓库（维度、范围、有效格数、是否配置工作台及坐标，所有玩家可用；管理员额外显示快捷播放粒子按钮）。 |
+| `/kiko warehouse show [仓库名\|*] [秒数]` | 在世界中持续播放仓库三维边界线框（含扣减区标识）与工作台高亮粒子（仅管理员，默认 15 秒，可用 `/kiko warehouse hide` 提前停止）。 |
+
+## 跨平台聊天桥联动（SpCoChatBridge）
+
+当服务端同时安装 `SpCoChatBridge` 时，两个模组会自动联动（无硬性前置依赖，单独安装任一模组均可正常运行）：
+
+- **触发方式**：在已配置的 QQ 群或 Discord 频道/子区发送 `/kiko <内容>`（支持 `warehouse`、`progress`、`queue`、`steer`、`enqueue`、`cancel`、`new`、`history`、`resume`、`transcript`、`delete`、`compact`、`context`、`model`、`skill list` 等子命令），或直接发送提及 `麦泽` / `Kiko` 的普通消息（支持引用回复上下文）。
+- **三方消息同步**：搭配 SpCoChatBridge `0.1.20+26.3` 或更新版本，QQ 群／Discord 触发的请求与麦泽回应沿聊天桥路由同步到游戏公屏及另一平台。原平台保留原生引用回复，其他平台以「麦泽」身份展示回复并关联原请求；不会重复执行同步消息。游戏公屏对话也照常同步，游戏内 `/kiko` 私有命令保持私有。会话仍按平台账号独立。
+- **独立会话与安全边界**：按平台账号（`qq:<账号>` / `discord:<账号>`）独立维护对话历史、待办队列与中途补话；开放全部世界/仓库/投影/配方/Wiki 查询以及麦泽实体跑腿存取、合成备料与 `Kiko_xxx` 工作分身调度，同时禁用服务端命令（`execute_command`）、地面丢弃物品（`drop_items`）、Carpet 假人控制及仓库增删改；`Kiko_xxx` 工作分身的进退服、死亡与进度通知在聊天桥中自动静默。
+- **QQ 技能管理**支持直接让麦泽查看、创建、修改或删除服内自定义 Skill，也可使用游戏内的 `/kiko skill` 子命令启停、重载、删除或设置适用用户。例如，`/kiko skill scope hopper_stock @s` 会把该技能限定给发送命令的 QQ 账号。Discord 可用 `/kiko skill list` 查看技能列表。
+
+## 自定义 Skill
+
+自定义作业流程存放在 `config/kiko/skills/<技能名>/SKILL.md`。文件头部通过 YAML Frontmatter 声明名称（须与目录名一致）和用途简述，正文编写具体步骤：
+
+```markdown
+---
+name: example_skill
+description: 简述该技能的适用场景与用途
+# 可选：限定仅在指定用户的对话中生效（留空或省略表示全服所有用户可用；支持玩家名、UUID、console、qq:账号、discord:账号）
+users: SpCo, hai_mian_du
+---
+具体执行步骤……
+```
+
+常规请求仅向模型提供对当前对话用户生效的技能名称与简述，命中后再按需加载正文。目录内存在 `.disabled` 空文件（或执行 `/kiko skill disable`）时视为停用；与内置技能同名时优先采用服内目录版本。也可在对话中让麦泽通过 `create_skill` / `update_skill` / `set_skill_scope` / `delete_skill` 工具、`/kiko skill scope` 命令或在 Web 管理面板中新建、修改、限定作用用户与删除技能。
+
+## 代码包结构
+
+源码根包为 `top.spco.kiko`：
+
+- `top.spco.kiko`：Fabric 服务端入口、常驻实体 `KikoPlayer`、服务生命周期与计分板侧栏
+- `top.spco.kiko.session`：玩家任务调度、麦泽实体并发排队租约、SQLite 对话历史、保留任务的滑动上下文窗口、中途引导与待办队列
+- `top.spco.kiko.ai`：OpenAI / Anthropic / Gemini 协议收发、Agent 主循环、工作分身与并行只读子代理、上下文摘要压缩、忙时意图分流、模型单价与官方额度查询
+- `top.spco.kiko.config`：TOML 多供应商配置组加载与兼容迁移、调用遥测统计、磁盘占用检查
+- `top.spco.kiko.world`：世界与玩家信息、方块与方块实体读取、周围实体与村民交易、3D A\* 寻路、容器/潜影盒流转与弹道投掷、仓库管理、配方算料与合成、免区块加载种子世界生成定位、Syncmatica 与 Carpet 集成
+- `top.spco.kiko.tool`：工具注册与严格 JSON Schema 校验、Skill 目录加载、多语言 Minecraft Wiki API 查询
+- `top.spco.kiko.web`：Web 管理面板 HTTP 服务与鉴权
+- `top.spco.kiko.mixin`：服务端聊天事件拦截、假人防刷屏豁免与重生实体保持
+
+---
+
+## 素材与开源许可
+
+### 1. 麦泽（Kiko）角色与皮肤素材
+
+麦泽（Kiko）是中文及文言 Minecraft Wiki 的吉祥物，由 **Txt** 发起设计。本模组内置的签名皮肤纹理取自中文 Minecraft Wiki，遵循 **CC BY-NC-SA 3.0** 协议：
+
+- 署名信息：麦泽（Kiko）皮肤 `Kiko (texture) WE9.png`，设计 Txt，早期版本修改 Lakejason0，来源中文 Minecraft Wiki（CC BY-NC-SA 3.0）。
+- **独立衍生声明**：本项目为社区独立开发的第三方衍生模组，与中文及文言 Minecraft Wiki 官方无隶属或背书关系。使用或发布改编素材时请标明改动并保留相同授权；商业用途需另行取得授权。
+- 参考链接：[角色设定](https://zh.minecraft.wiki/w/Minecraft_Wiki:%E9%BA%A6%E6%B3%BD) · [皮肤原文件页](https://zh.minecraft.wiki/w/File:Kiko_(texture)_WE9.png) · [CC BY-NC-SA 3.0 许可条款](https://creativecommons.org/licenses/by-nc-sa/3.0/deed.zh-hans)
+
+### 2. 模型单价快照与内嵌依赖
+
+- **Models.dev 价格表快照**：内置于 `fabric/src/main/resources/pricing/model-prices.json`，来源 [Models.dev](https://models.dev/)，采用 **MIT License**，许可证全文见 [`fabric/src/main/resources/pricing/models-dev-LICENSE.txt`](fabric/src/main/resources/pricing/models-dev-LICENSE.txt)。
+- **Forge Config API Port**：随模组内嵌分发的 JAR 包含其自身及依赖的许可文件，详见 [Forge Config API Port 仓库](https://github.com/Fuzss/forge-config-api-port/tree/v26.3.1-mc26.3.x)。
+
+### 3. DevoxxGenie 改编代码与许可证
+
+本项目的部分会话队列、滑动窗口与代理辅助机制改编自 [DevoxxGenie](https://github.com/devoxx/DevoxxGenieIDEAPlugin/tree/2f62709d5cffd3eaaab7753d5ae5e389f4c3914c)（提交 `2f62709d5cffd3eaaab7753d5ae5e389f4c3914c`），对应适配关系如下：
+
+| 本项目模块 | 上游来源 | 服务端适配改动 |
+| :--- | :--- | :--- |
+| 待办队列与补话队列（`top.spco.kiko.session`） | [`PendingPromptQueue`、`SteeringMessageQueue`](https://github.com/devoxx/DevoxxGenieIDEAPlugin/tree/2f62709d5cffd3eaaab7753d5ae5e389f4c3914c/src/main/java/com/devoxx/genie/service/prompt/steering) | 迁入 `top.spco.kiko.session`，补充队列快照只读查看与待处理条数统计方法。 |
+| 运行中补话注入（`top.spco.kiko.session`） | [`SteeringMessageInjector`](https://github.com/devoxx/DevoxxGenieIDEAPlugin/blob/2f62709d5cffd3eaaab7753d5ae5e389f4c3914c/src/main/java/com/devoxx/genie/service/prompt/steering/SteeringMessageInjector.java) | 适配消息窗口结构，在每轮请求与工具回执后合并注入玩家的补充引导。 |
+| 任务保留上下文窗口（`top.spco.kiko.session`） | [`TaskPreservingMessageWindowChatMemory`](https://github.com/devoxx/DevoxxGenieIDEAPlugin/blob/2f62709d5cffd3eaaab7753d5ae5e389f4c3914c/src/main/java/com/devoxx/genie/service/prompt/memory/TaskPreservingMessageWindowChatMemory.java) | 保留初始任务与写操作记录，按输入 Token 门槛将早期只读轮次归纳为中文摘要，并在跨模型交接时剥离模型绑定的推理签名块。 |
+| 工具轮数上限控制（`KikoAgent`） | [`AgentLoopTracker`](https://github.com/devoxx/DevoxxGenieIDEAPlugin/blob/2f62709d5cffd3eaaab7753d5ae5e389f4c3914c/src/main/java/com/devoxx/genie/service/agent/AgentLoopTracker.java) | 移植调用计数与达到 `max_tool_calls` 上限后的收尾总结机制。 |
+| 并行只读子代理（`KikoResearch`） | [`ParallelExploreToolExecutor`](https://github.com/devoxx/DevoxxGenieIDEAPlugin/blob/2f62709d5cffd3eaaab7753d5ae5e389f4c3914c/src/main/java/com/devoxx/genie/service/agent/tool/ParallelExploreToolExecutor.java) | 移植双任务并发提交、按序汇总、单项容错与随父任务联动取消机制。 |
+| Skill 目录合并（`SkillCatalog`） | [`SkillRegistry`](https://github.com/devoxx/DevoxxGenieIDEAPlugin/blob/2f62709d5cffd3eaaab7753d5ae5e389f4c3914c/src/main/java/com/devoxx/genie/service/skill/SkillRegistry.java) | 移植内置与服内目录同名覆盖、`.disabled` 停用过滤及任务级快照机制。 |
+
+上述上游代码及其改编部分遵循 **MIT License**（模组 JAR 内附 [`fabric/src/main/resources/META-INF/licenses/DevoxxGenie-LICENSE.txt`](fabric/src/main/resources/META-INF/licenses/DevoxxGenie-LICENSE.txt)）：
+
+```text
+MIT License
+
+Copyright (c) 2024 Stephan Janssen
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

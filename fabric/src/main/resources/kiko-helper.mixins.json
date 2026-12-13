@@ -1,0 +1,14 @@
+{
+  "required": true,
+  "package": "top.spco.kiko.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "server": [
+    "PlayerListMixin",
+    "ServerGamePacketListenerAccessor",
+    "ServerGamePacketListenerMixin",
+    "DisplayAccessor",
+    "TextDisplayAccessor",
+    "VillagerMixin"
+  ],
+  "injectors": { "defaultRequire": 1 }
+}

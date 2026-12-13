@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>麦泽 Kiko · 管理员控制台</title>
+  <link rel="icon" type="image/png" href="/kiko-avatar.png">
+  <link rel="stylesheet" href="/base.css">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <!-- 登录视图 -->
+  <div id="login-view" class="login-backdrop hidden">
+    <div class="login-layout">
+      <div class="login-hero">
+        <div class="login-brand">
+          <img class="brand-icon brand-icon-lg" src="/kiko-avatar.png" alt="麦泽 Kiko">
+          <div>
+            <h1>麦泽 Kiko 管理面板</h1>
+            <p>Minecraft 服务端 AI 助手 · 实时观测与计费中心</p>
+          </div>
+        </div>
+        <div class="login-features">
+          <div class="feature-item">
+            <span class="feature-dot"></span>
+            <div>
+              <strong>全服实时任务与历史对话审计</strong>
+              <p>查看所有玩家的问答原文、压缩记忆摘要及单轮工具轨迹，支持单独终止异常任务。</p>
+            </div>
+          </div>
+          <div class="feature-item">
+            <span class="feature-dot"></span>
+            <div>
+              <strong>多维 Token 用量、工具排行与实时计费</strong>
+              <p>按任意时间区间与模型组合筛选，自动匹配内置模型单价并核算缓存节省金额。</p>
+            </div>
+          </div>
+          <div class="feature-item">
+            <span class="feature-dot"></span>
+            <div>
+              <strong>数据库规模与磁盘水位监控</strong>
+              <p>直观查看 SQLite 数据页/空闲碎片、各表行数、技能目录及磁盘剩余容量。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="login-card">
+        <h2>管理员身份验证</h2>
+        <p class="login-card-sub">此面板仅向服务器管理员开放，请验证访问凭据</p>
+        <form id="login-form" autocomplete="off">
+          <label for="login-token">访问密钥 / 一次性登录码</label>
+          <input id="login-token" type="password" placeholder="粘贴 /kiko web 登录码或固定密钥" required>
+          <div id="login-hint" class="login-hint">
+            <div>方式一：在游戏内或服务端控制台执行 <code>/kiko web</code> 获取 5 分钟单次登录码。</div>
+            <div>方式二：在 <code>config/kiko/service.toml</code> 设置 <code>web_admin_token</code> 固定密钥。</div>
+          </div>
+          <div id="login-error" class="alert-error hidden"></div>
+          <button id="login-submit" type="submit" class="btn btn-primary btn-block">进入管理面板</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- 主控制台视图 -->
+  <div id="app-view" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <img class="brand-icon brand-icon-sm" src="/kiko-avatar.png" alt="麦泽 Kiko">
+        <div>
+          <div class="topbar-title">
+            <span>麦泽 Kiko 管理面板</span>
+            <span id="service-badge" class="badge badge-neutral">读取中</span>
+          </div>
+          <div id="service-meta" class="topbar-sub">—</div>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <label class="auto-refresh-toggle" title="每 5 秒自动刷新当前数据">
+          <input id="auto-refresh" type="checkbox" checked>
+          <span>自动刷新 (5s)</span>
+        </label>
+        <button id="btn-refresh" type="button" class="btn btn-secondary btn-sm">立即刷新</button>
+        <button id="btn-logout" type="button" class="btn btn-ghost btn-sm">退出登录</button>
+      </div>
+    </header>
+
+    <!-- 全局筛选栏（时间 × 模型） -->
+    <section class="filter-bar">
+      <div class="filter-group">
+        <span class="filter-label">时间范围</span>
+        <div id="time-presets" class="segmented">
+          <button type="button" data-range="1h">近1小时</button>
+          <button type="button" data-range="today">今日</button>
+          <button type="button" data-range="24h">近24小时</button>
+          <button type="button" data-range="7d" class="active">近7天</button>
+          <button type="button" data-range="month">本月</button>
+          <button type="button" data-range="all">全部时间</button>
+          <button type="button" data-range="custom">自定义</button>
+        </div>
+        <div id="custom-time-box" class="custom-time hidden">
+          <input id="filter-from" type="datetime-local">
+          <span>至</span>
+          <input id="filter-to" type="datetime-local">
+          <button id="btn-apply-custom" type="button" class="btn btn-secondary btn-xs">应用</button>
+        </div>
+      </div>
+
+      <div class="filter-group">
+        <label for="filter-model" class="filter-label">模型筛选</label>
+        <select id="filter-model" class="select-input">
+          <option value="">全部模型</option>
+        </select>
+        <button id="btn-reset-model" type="button" class="btn btn-ghost btn-xs hidden">重置模型</button>
+      </div>
+    </section>
+
+    <!-- 标签导航 -->
+    <nav class="nav-tabs" id="nav-tabs">
+      <button type="button" data-tab="overview" class="active">
+        总览与实时任务 <span id="live-count-pill" class="pill hidden">0</span>
+      </button>
+      <button type="button" data-tab="chats">所有用户对话</button>
+      <button type="button" data-tab="tools">工具调用分析</button>
+      <button type="button" data-tab="skills">技能目录与使用</button>
+      <button type="button" data-tab="quota">额度与计费</button>
+      <button type="button" data-tab="storage">硬盘占用监控</button>
+    </nav>
+
+    <main class="main-content">
+      <div id="global-toast" class="toast hidden"></div>
+
+      <!-- Tab 1: 总览与实时任务 -->
+      <section id="tab-overview" class="tab-pane">
+        <div class="card live-card">
+          <div class="card-header">
+            <div>
+              <h2>实时对话与任务队列</h2>
+              <p class="card-sub">当前正在执行的玩家提问、待办队列与分流消息，支持单独终止异常任务</p>
+            </div>
+            <span id="live-summary-tag" class="badge badge-neutral">空闲</span>
+          </div>
+          <div id="live-jobs-container"></div>
+        </div>
+
+        <div class="kpi-grid" id="overview-kpis"></div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>用量与计费时间趋势</h2>
+              <p id="timeline-subtitle" class="card-sub">按所选时间范围与模型动态聚合</p>
+            </div>
+            <div id="chart-metric-switch" class="segmented segmented-sm">
+              <button type="button" data-metric="tokens" class="active">Token 用量</button>
+              <button type="button" data-metric="cost">预估费用 (USD)</button>
+              <button type="button" data-metric="requests">API 请求数</button>
+            </div>
+          </div>
+          <div id="timeline-chart" class="chart-box"></div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>模型使用量与计费分布</h2>
+                <p class="card-sub">点击模型名称可快速按该模型过滤全站统计</p>
+              </div>
+            </div>
+            <div id="overview-models-table" class="table-wrap"></div>
+          </div>
+
+          <div class="stack-col">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>玩家使用量排行</h2>
+                  <p class="card-sub">点击玩家可查看其全部历史对话</p>
+                </div>
+              </div>
+              <div id="overview-owners-table" class="table-wrap"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>开销来源构成</h2>
+                  <p class="card-sub">区分主对话、后台分身、并行子代理、上下文压缩与忙时分流</p>
+                </div>
+              </div>
+              <div id="overview-sources-table" class="table-wrap"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 2: 所有用户对话 -->
+      <section id="tab-chats" class="tab-pane hidden">
+        <div class="chats-layout">
+          <aside class="card chats-sidebar">
+            <div class="chats-filters">
+              <input id="chat-owner-filter" type="text" class="text-input" placeholder="按玩家名或 UUID 筛选…">
+              <div class="search-row">
+                <input id="chat-keyword-filter" type="text" class="text-input" placeholder="搜索提问、回答、工具名或技能名…">
+                <button id="btn-search-chats" type="button" class="btn btn-secondary btn-sm">搜索</button>
+              </div>
+              <div id="chat-filter-summary" class="muted-note"></div>
+            </div>
+            <div id="chats-list" class="chats-list"></div>
+            <div class="chats-pager">
+              <button id="chats-prev" type="button" class="btn btn-ghost btn-xs">上一页</button>
+              <span id="chats-page-info" class="muted-note">0 / 0</span>
+              <button id="chats-next" type="button" class="btn btn-ghost btn-xs">下一页</button>
+            </div>
+          </aside>
+
+          <div class="card chat-detail-pane" id="chat-detail-pane">
+            <div class="empty-state">请从左侧选择一段用户对话，查看上下文窗口详情、系统提示词、压缩摘要与完整问答轨迹。</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 3: 工具调用分析 -->
+      <section id="tab-tools" class="tab-pane hidden">
+        <div class="kpi-grid" id="tools-kpis"></div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>工具调用量与健康度排行</h2>
+              <p class="card-sub">受顶部时间范围与模型筛选联动，点击工具名称可过滤下方请求与返回明细</p>
+            </div>
+          </div>
+          <div id="tools-ranking-table" class="table-wrap"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>最近工具调用请求与返回明细</h2>
+              <p class="card-sub">展开单条记录即可查看模型传入的 JSON 请求参数与工具实际返回内容，点击会话编号可跳转对话</p>
+            </div>
+            <div class="filter-group">
+              <select id="filter-tool-name" class="select-input" style="min-width:200px;">
+                <option value="">全部工具</option>
+              </select>
+              <button id="btn-reset-tool-filter" type="button" class="btn btn-ghost btn-xs hidden">查看全部工具</button>
+            </div>
+          </div>
+          <div id="recent-tool-calls-box"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>最近 API 请求流水（最新 40 条）</h2>
+              <p class="card-sub">涵盖主任务、后台分身、子代理、摘要压缩与忙时意图判断的逐笔请求记录</p>
+            </div>
+          </div>
+          <div id="recent-calls-table" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- Tab 4: 技能目录与使用 -->
+      <section id="tab-skills" class="tab-pane hidden">
+        <div class="kpi-grid" id="skills-kpis"></div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>技能搜索与目录管理</h2>
+                <p class="card-sub">麦泽将已启用技能的名称与用途注入 <code>load_skill</code> 工具定义供模型检索，命中后按需读取完整步骤</p>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button id="btn-new-skill" type="button" class="btn btn-primary btn-xs">+ 新建技能</button>
+                <button id="btn-reload-skills" type="button" class="btn btn-secondary btn-xs">重载技能目录</button>
+              </div>
+            </div>
+            <div id="skill-create-box" class="skill-editor-box hidden"></div>
+            <div class="skills-toolbar">
+              <input id="skill-search-input" type="text" class="text-input" placeholder="搜索技能名称、用途描述或 SKILL.md 步骤正文…">
+              <div id="skill-status-filter" class="segmented segmented-sm">
+                <button type="button" data-skill-status="all" class="active">全部</button>
+                <button type="button" data-skill-status="enabled">已启用</button>
+                <button type="button" data-skill-status="disabled">已停用</button>
+                <button type="button" data-skill-status="scoped">限定用户</button>
+              </div>
+            </div>
+            <div id="skills-catalog-list" class="skills-catalog-list"></div>
+          </div>
+
+          <div class="stack-col">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>各技能使用量排行</h2>
+                  <p class="card-sub">受顶部时间范围与模型筛选联动，统计 <code>load_skill</code> 读取与 <code>create_skill</code> 创建次数</p>
+                </div>
+              </div>
+              <div id="skills-usage-table" class="table-wrap"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>最近技能使用与管理记录</h2>
+                  <p class="card-sub">包含技能读取、自然语言创建新技能与技能启停/重载流水，展开可看请求与返回</p>
+                </div>
+              </div>
+              <div id="skills-recent-events"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 5: 额度与计费 -->
+      <section id="tab-quota" class="tab-pane hidden">
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>本地模型价格表实时核算</h2>
+                <p id="price-snapshot-note" class="card-sub">直接按模型 ID 匹配内置 Models.dev 价格目录</p>
+              </div>
+            </div>
+            <div id="local-billing-summary"></div>
+            <div id="local-billing-table" class="table-wrap"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>OpenAI 官方项目账单与支出上限</h2>
+                <p class="card-sub">读取配置的 openai_project_id / openai_admin_key 或本地 quota_snapshot</p>
+              </div>
+              <button id="btn-refresh-quota" type="button" class="btn btn-secondary btn-xs">刷新官方账单</button>
+            </div>
+            <div id="official-quota-box"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 6: 硬盘占用监控 -->
+      <section id="tab-storage" class="tab-pane hidden">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>所在磁盘分区容量水位</h2>
+              <p id="storage-measured-at" class="card-sub">—</p>
+            </div>
+            <button id="btn-refresh-storage" type="button" class="btn btn-secondary btn-xs">重新扫描磁盘</button>
+          </div>
+          <div id="partition-box"></div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>麦泽（Kiko）自身存储明细</h2>
+                <p class="card-sub">包含 SQLite 主库、WAL/SHM 日志、表行数、配置、技能与原生程序</p>
+              </div>
+            </div>
+            <div id="kiko-storage-box"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>SQLite 表记录与服务器关联目录</h2>
+                <p class="card-sub">对话与遥测表规模、数据库空闲页碎片及 Syncmatica / 日志目录占用</p>
+              </div>
+            </div>
+            <div id="related-storage-box"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/core.js"></script>
+  <script src="/tools.js"></script>
+  <script src="/chats.js"></script>
+  <script src="/panels.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

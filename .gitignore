@@ -1,0 +1,40 @@
+# Gradle & compilation outputs
+/.gradle/
+/fabric/.gradle/
+/build/
+/fabric/build/
+/out/
+/fabric/out/
+
+# Local Fabric server run & logs
+/run/
+/fabric/run/
+/logs/
+/fabric/logs/
+/crash-reports/
+/fabric/crash-reports/
+*.log
+
+# Kiko runtime databases, quota snapshots & sensitive configs
+**/kiko-memory.sqlite3*
+**/kiko-chats.sqlite3*
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+/quota.json
+**/config/kiko/ai.toml
+**/config/kiko/ai.properties*
+**/config/kiko/service.toml
+**/config/kiko/service.properties*
+.env
+.env.*
+
+# IDE & OS files
+/.idea/
+/fabric/.idea/
+/.vscode/
+*.iml
+*.ipr
+*.iws
+.DS_Store
+Thumbs.db

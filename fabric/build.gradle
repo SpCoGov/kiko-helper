@@ -1,0 +1,54 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.17.8'
+}
+
+loom {
+    serverOnlyMinecraftJar()
+}
+
+version = '0.1.24'
+group = 'top.spco'
+def sqlite = 'org.xerial:sqlite-jdbc:3.54.1.0'
+def forgeConfigPort = 'fuzs.forgeconfigapiport:forgeconfigapiport-fabric:26.3.1'
+
+repositories {
+    mavenCentral()
+    maven {
+        url = 'https://raw.githubusercontent.com/Fuzss/modresources/main/maven/'
+        content { includeGroup('fuzs.forgeconfigapiport') }
+    }
+    maven {
+        url = 'https://api.modrinth.com/maven'
+        content { includeGroup('maven.modrinth') }
+    }
+}
+
+dependencies {
+    minecraft 'com.mojang:minecraft:26.3'
+    implementation 'net.fabricmc:fabric-loader:0.19.5'
+    implementation 'net.fabricmc.fabric-api:fabric-api:0.165.2+26.3'
+    compileOnly('maven.modrinth:syncmatica:uT7TJ2Wp') { transitive = false }
+    compileOnly('maven.modrinth:carpet:26.3') { transitive = false }
+    compileOnly 'net.luckperms:api:5.5'
+    implementation(sqlite) { transitive = false }
+    include(sqlite) { transitive = false }
+    implementation forgeConfigPort
+    include(forgeConfigPort) { transitive = false }
+}
+
+tasks.register('javaChecks', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.spco.kiko.KikoChecks'
+    enableAssertions = true
+}
+
+tasks.named('test') {
+    dependsOn 'javaChecks'
+    enabled = false
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 25
+    options.encoding = 'UTF-8'
+}
