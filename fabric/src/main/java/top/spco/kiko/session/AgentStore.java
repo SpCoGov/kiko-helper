@@ -11,6 +11,7 @@ import java.util.regex.Pattern;
 /**
  * 管理一个世界的任务、会话续接和长期记忆。游戏命令、Web 面板和后台执行器共用这个实例。
  * <p>同一存档的操作在实例锁内串行执行。涉及多张表的修改由同一事务提交，模型请求、游戏刻和玩家输入在锁外等待。
+ * <p>外部调用使用 {@link #call}。
  */
 public final class AgentStore implements AutoCloseable {
     /** Kiko 自主事件、机器人自身记忆和未指定委托人的 Web 新任务所用的身份。 */
@@ -56,6 +57,61 @@ public final class AgentStore implements AutoCloseable {
         }
     }
 
+    /**
+     * 标识一次成功领取的任务步骤。实例持有执行令牌，不能仅凭任务编号重建。
+     * <p>首次补充验收规则成功后由 {@link AgentStore#bindChecks} 同步版本。其他执行者或人工变更可使本凭据失效，写回前须重新检查。
+     */
+    public static final class Run {
+        /** 领取到的任务编号。 */
+        private final long task;
+        /** 仅供存储层核验的随机令牌，以及该任务的委托人标识。 */
+        private final String token, owner;
+        /** 最近一次成功提交后该执行者持有的任务版本。 */
+        private volatile long version;
+
+        /**
+         * 记录领取结果，仅在成功写入执行权后调用。
+         *
+         * @param task 任务编号
+         * @param token 本次领取生成的随机执行令牌
+         * @param owner 委托人身份标识
+         * @param version 领取后生效的任务版本
+         */
+        private Run(long task, String token, String owner, long version) {
+            this.task = task;
+            this.token = token;
+            this.owner = owner;
+            this.version = version;
+        }
+
+        /**
+         * 取得本步骤所对应的任务。
+         *
+         * @return 任务编号
+         */
+        public long task() {
+            return task;
+        }
+
+        /**
+         * 取得本执行者持有的版本。要判断当前是否还能写入，请使用 {@link AgentStore#valid}。
+         *
+         * @return 领取时或补充验收规则后的版本号
+         */
+        public long version() {
+            return version;
+        }
+
+        /**
+         * 取得任务的归属身份。
+         *
+         * @return 委托人的稳定标识
+         */
+        public String owner() {
+            return owner;
+        }
+    }
+
     /** 表示请求所依据的记录或执行权已失效，或同一记录已存在。调用方应获取最新快照再决定是否重试。 */
     public static class Conflict extends IllegalStateException {
         /**
@@ -70,6 +126,10 @@ public final class AgentStore implements AutoCloseable {
 
     /** 当前存档中由 {@link AgentStore} 串行访问的数据库。 */
     private final AgentDatabase db;
+    /** 与任务共用事务的长期记忆组件。 */
+    private final AgentMemories memories;
+    /** 生成任务和问题快照的查询组件。 */
+    private final AgentQueries queries;
 
     /**
      * 使用系统时钟打开存档。自动补齐旧库字段，并在同一启动事务中恢复上次中断的执行。
@@ -92,6 +152,8 @@ public final class AgentStore implements AutoCloseable {
     AgentStore(Path path, LongSupplier clock) throws SQLException {
         db = new AgentDatabase(path, clock);
         try {
+            memories = new AgentMemories(db);
+            queries = new AgentQueries(db);
             db.transaction(() -> {
                 AgentSchema.migrate(db);
                 return null;
@@ -116,6 +178,29 @@ public final class AgentStore implements AutoCloseable {
     }
 
     /**
+     * 在一次事务中处理任务、问题或记忆请求，并返回本次操作的结果。
+     * <p>读取列表可用 {@code tasks} 或 {@code memories}，读取详情可用 {@code task}、{@code question} 或 {@code memory}。编辑时应回传最新快照中的 {@code id} 和 {@code version}。
+     * <p>例如选择 {@code answer} 并设置 {@code scope=remember} 时，记忆修订、问题答复与任务唤醒会一起提交或回滚。
+     *
+     * @param actor 经入口验证的身份和当前会话
+     * @param action 操作名，例如 {@code create}、{@code pause} 或 {@code answer}
+     * @param p 请求字段，具体字段取决于操作
+     * @return 查询分页、记录快照或操作结果，具体结构取决于操作
+     * @throws IllegalArgumentException 操作名、字段、权限或当前任务状态不符合要求
+     * @throws AgentStore.Conflict 版本已过期、问题已处理或出现重复记录
+     * @throws SQLException 读写或提交任务库失败
+     */
+    public synchronized JsonObject call(Actor actor, String action, JsonObject p) throws SQLException {
+        return db.transaction(() -> switch (action) {
+            case "tasks", "memories" -> queries.search(actor, p, action.equals("tasks"));
+            case "task" -> queries.task(num(p, "id"));
+            case "memory" -> memories.memory(num(p, "id"));
+            case "remember", "correct", "forget", "confirm" -> memories.remember(actor, action, p);
+            default -> throw new IllegalArgumentException("未知的任务或记忆操作。");
+        });
+    }
+
+    /**
      * 记录身份最近使用的有效名称，供按名称查询任务和记忆。名称变化不会改变记录归属。
      *
      * @param owner 玩家或外部用户的稳定标识
@@ -124,6 +209,19 @@ public final class AgentStore implements AutoCloseable {
      */
     public synchronized void identity(String owner, String name) throws SQLException {
         db.identity(owner, name);
+    }
+
+    /**
+     * 为当前轮次准备背景资料。自动召回仅包含本人的未完成任务、当前会话的答复以及适用的本人、机器人和世界记忆。
+     * <p>返回值应作为参考资料传给模型，不授予新的操作权限。
+     *
+     * @param actor 当前操作人的身份和会话上下文
+     * @param prompt 用于评估记忆相关性的当前输入
+     * @return 带有资料来源提示的上下文，无相关内容时返回空串
+     * @throws SQLException 读取任务、答复或记忆失败
+     */
+    public synchronized String recall(Actor actor, String prompt) throws SQLException {
+        return memories.recall(actor, prompt);
     }
 
     /**
