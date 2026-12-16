@@ -14,19 +14,27 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponentMap;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.DyeColor;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.ItemContainerContents;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.Rotation;
+import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.minecraft.world.level.block.entity.CrafterBlockEntity;
+import net.minecraft.world.level.block.entity.HopperBlockEntity;
+import net.minecraft.world.level.block.entity.SignBlockEntity;
+import net.minecraft.world.level.block.entity.SignText;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.block.state.properties.SlabType;
@@ -48,6 +56,9 @@ public final class KikoWorldScanChecks {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         checkMissingMaterials(memory);
+        checkSchematicInfo(memory);
+        checkSchematicBlocks(memory);
+        KikoSchematicChecks.check(memory);
         checkReadBlocks(memory);
     }
 
@@ -101,6 +112,215 @@ public final class KikoWorldScanChecks {
         }, false)) {
             assert result(tools.call("get_missing_materials", args)).equals(OpenAi.JSON.toJsonTree(materials));
         }
+    }
+
+    private static void checkSchematicInfo(Path memory) throws Exception {
+        var palette = new ListTag();
+        for (var block : List.of(Blocks.AIR, Blocks.STONE, Blocks.STRUCTURE_VOID)) {
+            palette.add(NbtUtils.writeBlockState(block.defaultBlockState()));
+        }
+        var main = new CompoundTag();
+        main.put("Position", schematicVector(1, 2, -3));
+        main.put("Size", schematicVector(-3, -2, 2));
+        main.put("BlockStatePalette", palette);
+        main.putLongArray("BlockStates", new long[]{1});
+        var entities = new ListTag();
+        entities.add(new CompoundTag());
+        entities.add(new CompoundTag());
+        main.put("Entities", entities);
+        var annex = new CompoundTag();
+        annex.put("Position", schematicVector(4, 0, 2));
+        annex.put("Size", schematicVector(2, 1, 1));
+        annex.put("BlockStatePalette", palette);
+        annex.putLongArray("BlockStates", new long[]{1 | (2L << 2)});
+        var extra = new ListTag();
+        extra.add(new CompoundTag());
+        annex.put("Entities", extra);
+        annex.put("TileEntities", extra);
+        var regions = new CompoundTag();
+        regions.put("Main", main);
+        regions.put("Annex", annex);
+        var root = new CompoundTag();
+        root.putInt("Version", 7);
+        root.put("Regions", regions);
+        var placement = new KikoSchematics.Transform(new BlockPos(100, 64, 200), Mirror.FRONT_BACK, Rotation.CLOCKWISE_90);
+        var sub = new KikoSchematics.Transform(new BlockPos(4, 5, -6), Mirror.LEFT_RIGHT, Rotation.COUNTERCLOCKWISE_90);
+        var changes = Map.of("Main", sub);
+        // 两次局部变换都把 (x,z) 映到 (-z,-x)，组合后抵消。Main 锚点为 (106,69,196)，沿负 X 和负 Y 延伸。
+        assert KikoSchematics.decode(root, placement, changes).keySet().equals(
+            java.util.Set.of(new BlockPos(104, 68, 196), new BlockPos(98, 64, 196)));
+        var clipped = result(KikoSchematicBlocks.read("read_schematic_blocks", json("""
+            {"x1":104,"y1":68,"z1":196,"x2":103,"y2":64,"z2":196,
+             "filter_mode":"exclude","blocks":["air"],"format":"map"}
+            """), root, placement, changes, "minecraft:overworld", null));
+        assert clipped.get("blocks").equals(json("{\"104,68,196\":1}")) && clipped.get("uncovered").getAsInt() == 9 : clipped;
+        var args = "{\"placement_id\":\"123e4567-e89b-12d3-a456-426614174000\"}";
+        assert KikoSchematics.isFileQuery("get_schematic_info") && KikoSchematics.isFileQuery("get_missing_materials");
+        assert KikoSchematics.query(null, "get_schematic_info", json("{\"placement_id\":\"bad-id\"}"), () -> true).containsKey("error");
+        try (var tools = new KikoTools(memory, AI, (name, input) -> {
+            assert name.equals("get_schematic_info") && input.equals(json(args));
+            return KikoSchematics.describe(root, placement, changes);
+        }, false)) {
+            assert result(tools.call("get_schematic_info", "{}")).has("error");
+            var info = result(tools.call("get_schematic_info", args));
+            assert info.get("rotation").getAsString().equals("clockwise_90");
+            assert info.get("mirror").getAsString().equals("front_back");
+            assert info.get("total_blocks").getAsInt() == 2 && info.get("total_entities").getAsInt() == 3;
+            assert info.get("size").toString().equals("[7,3,6]");
+            assert info.get("world_bounds").equals(json("""
+                {"min":[98,64,195],"max":[106,69,197],"size":[9,6,3]}
+                """)) : info;
+            assert info.get("occupied_bounds").equals(json("""
+                {"min":[98,64,196],"max":[104,68,196],"size":[7,5,1]}
+                """)) : info;
+            var parts = info.getAsJsonArray("subregions");
+            assert info.get("subregion_count").getAsInt() == 2 && parts.size() == 2;
+            assert parts.get(0).getAsJsonObject().get("name").getAsString().equals("Annex");
+            assert parts.get(1).equals(json("""
+                {"name":"Main","rotation":"counterclockwise_90","mirror":"left_right",
+                 "world_bounds":{"min":[104,68,196],"max":[106,69,197],"size":[3,2,2]}}
+                """)) : parts;
+        }
+        // 全空气投影仍有选区，未保存的实体不计入总数。
+        regions.remove("Annex");
+        main.remove("Entities");
+        main.putLongArray("BlockStates", new long[]{0});
+        var empty = result(KikoSchematics.describe(root, placement, Map.of()));
+        assert empty.get("total_blocks").getAsInt() == 0 && empty.get("total_entities").getAsInt() == 0;
+        assert empty.get("occupied_bounds").isJsonNull();
+        assert empty.getAsJsonObject("world_bounds").get("size").toString().equals("[2,2,3]");
+    }
+
+    private static void checkSchematicBlocks(Path memory) throws Exception {
+        var registries = VanillaRegistries.createWorldLookup();
+        // 自检没有启动服务器加载物品组件，原版库存编解码器要求注册表持有者已绑定组件。
+        for (var item : List.of(Items.STICK, Items.DIAMOND)) {
+            var holder = item.builtInRegistryHolder();
+            if (!holder.areComponentsBound()) {
+                holder.bindComponents(DataComponentMap.builder().set(DataComponents.MAX_STACK_SIZE, 64).build());
+            }
+        }
+        var hopper = new HopperBlockEntity(BlockPos.ZERO, Blocks.HOPPER.defaultBlockState());
+        var filter = new ItemStack(Items.STICK, 4);
+        filter.set(DataComponents.CUSTOM_NAME, Component.literal("过滤物"));
+        hopper.setItem(3, filter);
+        var chest = new ChestBlockEntity(new BlockPos(1, 0, 0), Blocks.CHEST.defaultBlockState());
+        chest.setItem(26, new ItemStack(Items.DIAMOND, 12));
+        var sign = new SignBlockEntity(new BlockPos(2, 0, 0), Blocks.OAK_SIGN.defaultBlockState());
+        List<Component> lines = List.of(Component.literal("启动"), Component.empty(), Component.empty(), Component.empty());
+        var repeater = Blocks.REPEATER.defaultBlockState().setValue(BlockStateProperties.HORIZONTAL_FACING, Direction.EAST)
+            .setValue(BlockStateProperties.DELAY, 3);
+        var crafter = new CrafterBlockEntity(new BlockPos(5, 0, 0), Blocks.CRAFTER.defaultBlockState());
+        crafter.setSlotState(4, false);
+        var palette = new ListTag();
+        for (var state : List.of(Blocks.AIR.defaultBlockState(), hopper.getBlockState(), chest.getBlockState(),
+            sign.getBlockState(), repeater, Blocks.STRUCTURE_VOID.defaultBlockState(), crafter.getBlockState())) {
+            palette.add(NbtUtils.writeBlockState(state));
+        }
+        var tiles = new ListTag();
+        for (var be : List.of(hopper, chest, sign, crafter)) {
+            var tag = be.saveWithFullMetadata(registries);
+            if (be == sign) {
+                tag.put("front_text", SignText.CODEC.encodeStart(NbtOps.INSTANCE, new SignText(lines, lines, DyeColor.BLUE, true)).getOrThrow());
+            }
+            tiles.add(tag);
+        }
+        var region = new CompoundTag();
+        region.put("Size", schematicVector(-8, 1, 1));
+        region.put("Position", schematicVector(0, 0, 0));
+        region.put("BlockStatePalette", palette);
+        region.putLongArray("BlockStates", new long[]{1 | 2L << 3 | 3L << 6 | 4L << 9 | 5L << 12 | 6L << 15 | 1L << 18});
+        region.put("TileEntities", tiles);
+        var regions = new CompoundTag();
+        regions.put("Main", region);
+        var root = new CompoundTag();
+        root.putInt("Version", 7);
+        root.putInt("MinecraftDataVersion", SharedConstants.getCurrentVersion().dataVersion().version());
+        root.put("Regions", regions);
+        var placement = new KikoSchematics.Transform(new BlockPos(100, 64, 200), Mirror.NONE, Rotation.CLOCKWISE_90);
+        var changes = Map.of("Main", new KikoSchematics.Transform(new BlockPos(3, 0, 4), Mirror.FRONT_BACK, Rotation.NONE));
+        String layout = """
+            {"placement_id":"123e4567-e89b-12d3-a456-426614174000","x1":96,"y1":64,"z1":204,"x2":96,"y2":64,"z2":196,
+             "filter_mode":"none","blocks":[],"format":"grid"}
+            """;
+        String details = """
+            {"placement_id":"123e4567-e89b-12d3-a456-426614174000","x1":96,"y1":64,"z1":204,"x2":96,"y2":64,"z2":196,
+             "mode":"region","positions":[],"only_block_entities":true,"filter_blocks":[],"limit":12}
+            """;
+        try (var tools = new KikoTools(memory, AI, (name, args) -> {
+            assert KikoSchematics.isFileQuery(name);
+            try {
+                return KikoSchematicBlocks.read(name, args, root, placement, changes, "minecraft:overworld", registries);
+            } catch (KikoSchematics.Unavailable invalid) {
+                return Map.of("error", invalid.getMessage());
+            }
+        }, false)) {
+            var grid = result(tools.call("read_schematic_blocks", layout));
+            assert grid.get("matched").getAsInt() == 7 && grid.get("uncovered").getAsInt() == 2 : grid;
+            assert grid.getAsJsonArray("layers").get(0).getAsJsonObject().get("rows").toString()
+                .equals("[\"A\",\"B\",\"C\",\"D\",\"?\",\"E\",\"A\",\".\",\"?\"]") : grid;
+            var map = result(tools.call("read_schematic_blocks", layout.replace("grid", "map")
+                .replace("none", "include").replace("[]", "[\"hopper\"]")));
+            assert map.get("blocks").equals(json("{\"96,64,196\":1,\"96,64,202\":1}")) : map;
+            var data = result(tools.call("read_schematic_block_data", details));
+            var blocks = data.getAsJsonArray("blocks");
+            assert data.get("total_matched").getAsInt() == 5 : data;
+            var stored = blocks.get(0).getAsJsonObject().getAsJsonObject("block_entity");
+            assert stored.get("inventory_status").getAsString().equals("present") : stored;
+            assert stored.getAsJsonObject("slots").getAsJsonObject("slot_3").get("custom_name").getAsString().equals("过滤物");
+            var box = blocks.get(1).getAsJsonObject().getAsJsonObject("block_entity");
+            assert box.getAsJsonObject("items").get("minecraft:diamond").getAsInt() == 12 : box;
+            assert box.getAsJsonObject("slots").has("slot_26") && !box.has("use_dedicated_tool");
+            var text = blocks.get(2).getAsJsonObject().getAsJsonObject("block_entity").getAsJsonObject("front_text");
+            assert text.getAsJsonArray("lines").get(0).getAsString().equals("启动") && text.get("glowing").getAsBoolean();
+            assert blocks.get(3).getAsJsonObject().getAsJsonObject("block_entity").get("disabled_slots").toString().equals("[4]");
+            assert blocks.get(4).getAsJsonObject().getAsJsonObject("block_entity").get("inventory_status").getAsString().equals("missing");
+            var limited = result(tools.call("read_schematic_block_data", details.replace("\"limit\":12", "\"limit\":1")));
+            assert limited.get("truncated").getAsBoolean() && limited.get("returned").getAsInt() == 1
+                && limited.get("block_counts").equals(data.get("block_counts"));
+            var points = json(details);
+            points.addProperty("mode", "positions");
+            points.addProperty("only_block_entities", false);
+            for (int z : List.of(203, 199, 199, 204)) {
+                points.getAsJsonArray("positions").add(json("{\"x\":96,\"y\":64,\"z\":" + z + "}"));
+            }
+            var selected = result(tools.call("read_schematic_block_data", points.toString()));
+            assert selected.get("requested").getAsInt() == 3 && selected.get("uncovered_positions").toString().equals("[[96,64,204]]");
+            assert selected.getAsJsonArray("blocks").get(0).getAsJsonObject().get("block").getAsString().equals("minecraft:air");
+            var state = selected.getAsJsonArray("blocks").get(1).getAsJsonObject().getAsJsonObject("state");
+            assert state.get("delay").getAsInt() == 3 && state.get("facing").getAsString().equals("south") : state;
+            var subset = result(tools.call("read_schematic_block_data", details.replace("204", "199")
+                .replace("196", "198").replace("true", "false").replace("\"filter_blocks\":[]", "\"filter_blocks\":[\"repeater\"]")));
+            assert subset.get("total_matched").getAsInt() == 1 && subset.getAsJsonArray("blocks").get(0)
+                .equals(selected.getAsJsonArray("blocks").get(1)) : subset;
+            points.getAsJsonArray("positions").add(json("{\"x\":-2147483648,\"y\":20,\"z\":999999}"));
+            points.getAsJsonArray("positions").add(json("{\"x\":2147483647,\"y\":-64,\"z\":-999999}"));
+            var sparse = result(tools.call("read_schematic_block_data", points.toString()));
+            assert sparse.getAsJsonArray("uncovered_positions").size() == 3 && sparse.get("blocks").equals(selected.get("blocks"));
+            assert result(tools.call("read_schematic_block_data", details.replace("204", "400"))).has("error");
+            assert result(tools.call("read_schematic_blocks", layout.replace("204", "40000"))).has("error");
+            assert result(tools.call("read_schematic_blocks", layout.replace("placement_id", "dimension"))).has("error");
+        }
+        var saved = hopper.saveWithFullMetadata(registries);
+        KikoSchematicChecks.checkInventory(registries, saved, tiles.getCompound(2).orElseThrow());
+        for (String status : List.of("empty", "missing", "invalid", "protected")) {
+            var tag = saved.copy();
+            switch (status) {
+                case "empty" -> tag.put("Items", new ListTag());
+                case "missing" -> tag.remove("Items");
+                case "invalid" -> tag.putString("Items", "bad");
+                case "protected" -> tag.putString("Lock", "secret");
+            }
+            var be = result(KikoBlockData.describeSchematic(BlockPos.ZERO, hopper.getBlockState(), tag, registries, 0))
+                .getAsJsonObject("block_entity");
+            assert be.get("inventory_status").getAsString().equals(status) : be;
+            assert !be.has("slots") && !be.toString().contains("secret") && !be.toString().contains("过滤物");
+            assert be.has("items") == status.equals("empty") : be;
+        }
+        saved.putString("LootTable", "minecraft:chests/simple_dungeon");
+        var loot = result(KikoBlockData.describeSchematic(BlockPos.ZERO, hopper.getBlockState(), saved, registries, 0))
+            .getAsJsonObject("block_entity");
+        assert loot.get("loot_ungenerated").getAsBoolean() && !loot.has("slots") && !loot.has("items");
     }
 
     private static void checkReadBlocks(Path memory) throws Exception {
@@ -480,7 +700,7 @@ public final class KikoWorldScanChecks {
         assert KikoWorld.ShulkerItems.load(stackedHost.getItem(1)).getItem(0).getCount() == 10;
     }
 
-    private static CompoundTag schematicVector(int x, int y, int z) {
+    static CompoundTag schematicVector(int x, int y, int z) {
         var vector = new CompoundTag();
         vector.putInt("x", x);
         vector.putInt("y", y);

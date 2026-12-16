@@ -486,7 +486,10 @@ public final class KikoConfigChecks {
             return json(PLACEMENTS);
         })) {
             assert result(tools.call("find_schematics", "{\"query\":\"iron\",\"offset\":0}")).get("total").getAsInt() == 1;
-            assert result(tools.call("find_schematics", "{\"query\":\"old\",\"offset\":0}")).get("total").getAsInt() == 1;
+            var old = result(tools.call("find_schematics", "{\"query\":\"old\",\"offset\":0}"));
+            assert old.get("total").getAsInt() == 1 && old.get("skipped").getAsInt() == 1;
+            var legacy = old.getAsJsonArray("placements").get(0).getAsJsonObject();
+            assert legacy.get("name").getAsString().equals("old.litematic") && legacy.get("owner").isJsonNull();
             assert result(tools.call("remember_location", location.replace("65", "65.5"))).has("error");
             assert result(tools.call("remember_location", location)).getAsJsonObject("saved").equals(json(location));
             assert result(tools.call("read_api_usage", "{}")).getAsJsonObject("costs").get("usd").getAsString().equals("0.02");

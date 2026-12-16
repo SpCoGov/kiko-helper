@@ -49,7 +49,8 @@ import java.util.concurrent.Flow;
 public final class KikoChecks {
     public static final String PLACEMENTS = """
         {"placements":[{"id":"placement-1","display_name":"刷铁机","file_name":"iron.litematic",
-        "owner":{"name":"private"},"origin":{"dimension":"minecraft:overworld","position":[32,66,-12]}},null,
+        "owner":{"name":"Alex","uuid":"b8361a16-f4ca-4faf-85ae-8164f6917eab","extra":"private"},
+        "origin":{"dimension":"minecraft:overworld","position":[32,66,-12]}},null,
         {"id":"old-placement","display_name":null,"file_name":"old.litematic",
         "origin":{"dimension":"minecraft:the_end","position":[0,80,0]}}]}
         """;

@@ -24,22 +24,41 @@ import static top.spco.kiko.tool.KikoTools.schema;
  * 世界只读查询、区域扫描、种子数学定位与服务端配方工具定义注册器。
  */
 final class KikoWorldToolDefs {
-    private record Placement(String id, String name, String dimension, List<Integer> position) {}
+    private record Owner(String name, String uuid) {}
+    private record Placement(String id, String name, String dimension, List<Integer> position, Owner owner) {}
 
     private KikoWorldToolDefs() {}
+
+    static void schematicDefaults(String name, JsonObject input) {
+        if (!name.equals("read_schematic_entities") && !name.equals("compare_schematic")) return;
+        if (!input.has("axis")) input.addProperty("axis", "y");
+        if (!input.has("layers")) input.add("layers", new JsonArray());
+        if (!input.has("offset")) input.addProperty("offset", 0);
+        if (!input.has("limit")) input.addProperty("limit", 32);
+        if (name.equals("compare_schematic")) {
+            if (!input.has("mode")) input.addProperty("mode", "strict");
+            if (!input.has("position_tolerance")) input.addProperty("position_tolerance", 0.1);
+            if (!input.has("rotation_tolerance")) input.addProperty("rotation_tolerance", 5);
+            if (!input.has("filter_errors")) input.add("filter_errors", new JsonArray());
+        } else if (!input.has("filter_types")) input.add("filter_types", new JsonArray());
+    }
 
     static void register(KikoTools registry, KikoTools.LiveTool live, String selfPlayerName,
                          JsonObject nameSchema, JsonObject integer) {
         if (live == null) return;
 
-        registry.register("find_schematics", "查找共享投影", "按名称、文件名或放置 UUID 查 Syncmatica 图纸。空字符串列出全部，首次 offset 为 0。",
+        registry.register("find_schematics", "查找共享投影", "按名称、文件名或放置 UUID 查 Syncmatica 图纸，返回放置 ID、名称、维度、原点和共享者 owner（玩家名、UUID，未知时为 null）。空字符串列出全部，首次 offset 为 0。",
             Map.of("query", schema(Map.of("type", "string")), "offset", schema(Map.of("type", "integer", "minimum", 0))), args -> {
                 JsonObject document = OpenAi.JSON.toJsonTree(live.run("syncmatica_placements", new JsonObject())).getAsJsonObject();
                 return findPlacements(document, args.get("query").getAsString(), args.get("offset").getAsInt());
             });
+        var placementFields = Map.of("placement_id", schema(Map.of("type", "string", "maxLength", 36)));
+        registry.register("get_schematic_info", "读取投影详情",
+            "用 find_schematics 返回的放置 UUID 查旋转、镜像、图纸方块和实体总数、原始尺寸 size、放置后的世界范围 world_bounds、非空气方块范围 occupied_bounds 和子区域名称及数量。坐标和尺寸按 [X,Y,Z]，范围含两端，无需加载现场区块。",
+            placementFields, args -> live.run("get_schematic_info", args));
         registry.register("get_missing_materials", "统计投影缺少材料", "用 find_schematics 返回的放置 UUID 查询现场尚未摆对的方块。结果是按物品注册 ID 汇总的数量，例如 {\"minecraft:stone\":12}。",
-            Map.of("placement_id", schema(Map.of("type", "string", "maxLength", 36))), args -> live.run("get_missing_materials", args));
-        registry.register("get_player_info", "查询玩家信息", "查询在线玩家的维度、坐标、朝向（yaw/pitch/facing）、游戏模式、生命、饱食、经验等级和主手物品。name 传玩家名，空串或 @s 指提问者。",
+            placementFields, args -> live.run("get_missing_materials", args));
+        registry.register("get_player_info", "查询玩家信息", "查询在线玩家的维度、坐标、朝向（yaw/pitch/facing）、着地与鞘翅滑翔状态、游戏模式、生命、饱食、经验等级和主手物品。name 传玩家名，空串或 @s 指提问者。",
             Map.of("name", schema(Map.of("type", "string"))), args -> live.run("get_player_info", args));
         registry.register("get_player_inventory", "查看玩家背包", "直接读取在线玩家的快捷栏、主背包、装备和副手，返回每个非空格的 0 基数字槽位（slot，可直接用于存取/交接/丢出工具）、物品 ID、数量、自定义名称、附魔/附魔书、药水、耐久、潜影盒内物品汇总，以及按物品 ID 的总汇总。查询提问玩家传空串或 @s，查询其他玩家传玩家名；查看麦泽（Kiko）自身背包请用 get_kiko_inventory。",
             Map.of("name", schema(Map.of("type", "string"))), args -> live.run("get_player_inventory", args));
@@ -66,6 +85,13 @@ final class KikoWorldToolDefs {
         registry.register("read_blocks", "读取世界方块", "读取指定立方体范围 (x1,y1,z1) 到 (x2,y2,z2) 内已加载区块的方块类型（不含方块状态和实体数据，minecraft: 命名空间前缀会省略），坐标顺序不限。"
             + "支持按方块 ID 列表过滤（include/exclude），支持返回编号映射（map）或三维字符图（grid）。",
             readBlocksFields, args -> live.run("read_blocks", args));
+        var schematicBlocks = new LinkedHashMap<>(placementFields);
+        schematicBlocks.putAll(readBlocksFields);
+        schematicBlocks.remove("dimension");
+        registry.register("read_schematic_blocks", "读取投影方块布局",
+            "读取共享投影的方块布局。placement_id 来自 find_schematics，用 get_schematic_info 的世界坐标选区（含两端，最多 32768 格）。"
+            + "支持 map、按 Y 分层的 grid 及方块过滤。未覆盖位置在 map 省略，grid 用 ? 表示。查方块状态和容器用 read_schematic_block_data。",
+            schematicBlocks, args -> live.run("read_schematic_blocks", args));
 
         var posEntryProps = new LinkedHashMap<String, Object>();
         posEntryProps.put("x", integer);
@@ -96,6 +122,43 @@ final class KikoWorldToolDefs {
             "【优先使用专用工具】如果有针对特定方块的专用工具，必须优先使用专用工具，不要使用本通用工具：查地形/方块分布用 read_blocks；读箱子/大箱子/木桶/潜影盒库存用 read_container / read_containers / read_warehouse；读潜影盒物品内容用 read_shulker_boxes。"
                 + "本工具仅用于批量读取方块状态属性（如朝向、红石信号、中继器延迟、开关、含水、作物生长阶段）及其他方块实体数据（如告示牌正反面文字/颜色/发光/涂蜡、讲台书页、熔炉/漏斗/发射器/合成器/酿造台、刷怪笼、信标、蜂箱、唱片机、营火、饰纹陶罐、雕纹书架、旗帜、比较器输出信号等）。",
             readBlockDataFields, args -> live.run("read_block_data", args));
+        var schematicData = new LinkedHashMap<>(placementFields);
+        schematicData.putAll(readBlockDataFields);
+        schematicData.remove("dimension");
+        registry.register("read_schematic_block_data", "读取投影方块状态与方块实体",
+            "按共享投影放置 UUID 和放置后的世界坐标查图纸目标状态、告示牌、讲台、箱子、漏斗、潜影盒等方块实体，含容器逐槽物品和汇总。"
+            + "positions 模式下区域坐标填 0。仅反映图纸保存的数据，库存缺失或记录为空均不能证明原建筑库存为空。查现场请用世界工具。",
+            schematicData, args -> live.run("read_schematic_block_data", args));
+
+        var layerFields = new LinkedHashMap<>(placementFields);
+        layerFields.put("axis", schema(Map.of("type", "string", "enum", List.of("x", "y", "z"),
+            "description", "沿放置后的世界轴切层，默认 y（自下向上）。")));
+        layerFields.put("layers", schema(Map.of("type", "array", "maxItems", 1024,
+            "items", Map.of("type", "integer", "minimum", 0),
+            "description", "从 world_bounds.min 对应轴开始编号。[] 全部，[0] 第一层，[0,1,2,3,4] 前五层，允许不连续。")));
+        layerFields.put("offset", schema(Map.of("type", "integer", "minimum", 0, "description", "首次为 0，翻页用 next_offset。")));
+        layerFields.put("limit", schema(Map.of("type", "integer", "minimum", 1, "maximum", 64, "description", "每页明细数，默认 32。")));
+        var entities = new LinkedHashMap<>(layerFields);
+        entities.put("filter_types", schema(Map.of("type", "array", "items", Map.of("type", "string"),
+            "description", "实体 ID 列表，[] 全部。")));
+        registry.register("read_schematic_entities", "读取投影实体",
+            "按共享投影放置 UUID 读取图纸保存的实体类型、变换后的精确世界坐标、朝向、子区域与部分属性。按实体位置向下取整选层。无需加载区块，没记录不代表原建筑没有实体。",
+            entities, args -> live.run("read_schematic_entities", args));
+        var comparison = new LinkedHashMap<>(layerFields);
+        comparison.put("mode", schema(Map.of("type", "string", "enum", List.of("strict", "construction"),
+            "description", "默认 strict 检查全部方块状态。construction 忽略部分动态状态，如红石信号、点亮和生长阶段。")));
+        comparison.put("position_tolerance", schema(Map.of("type", "number", "minimum", 0, "maximum", 4,
+            "description", "实体位置容差，单位格，默认 0.1。")));
+        comparison.put("rotation_tolerance", schema(Map.of("type", "number", "minimum", 0, "maximum", 180,
+            "description", "实体角度容差，单位度，默认 5。")));
+        comparison.put("filter_errors", schema(Map.of("type", "array", "description", "只筛选差异明细，[] 全部。",
+            "items", Map.of("type", "string", "enum", List.of("missing_block", "extra_block", "wrong_block", "wrong_state",
+                "wrong_block_entity", "wrong_inventory", "missing_entity", "extra_entity", "wrong_entity_type",
+                "wrong_entity_position", "wrong_entity_rotation", "wrong_entity_data")))));
+        registry.register("compare_schematic", "比对投影与现场",
+            "按放置 UUID 和层号比对已加载现场的方块、状态、方块实体、容器逐槽内容、实体类型、位置和朝向。最多 100 万格（含空气）。"
+            + "error_counts 统计选区所有已确认差异，differences 含坐标及预期与实际值。必须说明 unverified_counts 中未加载或数据不足等无法核实的部分。",
+            comparison, args -> live.run("compare_schematic", args));
 
         registry.register("list_fake_players", "查询在线假人", "列出在线的 Carpet 假人及其当前维度和坐标。", Map.of(),
             args -> live.run("list_fake_players", args));
@@ -434,7 +497,15 @@ final class KikoWorldToolDefs {
                 List<Integer> coordinates = pos.asList().stream().map(value -> value.getAsBigDecimal().intValueExact()).toList();
                 if (name.toLowerCase(Locale.ROOT).contains(search) || id.equalsIgnoreCase(search)
                     || fileName.toLowerCase(Locale.ROOT).contains(search)) {
-                    matches.add(new Placement(id, name, dimension, coordinates));
+                    Owner owner = null;
+                    if (row.get("owner") instanceof JsonObject player) {
+                        String playerName = text(player, "name");
+                        String uuid = text(player, "uuid");
+                        if (!playerName.isBlank() || !uuid.isBlank()) {
+                            owner = new Owner(playerName.isBlank() ? null : playerName, uuid.isBlank() ? null : uuid);
+                        }
+                    }
+                    matches.add(new Placement(id, name, dimension, coordinates, owner));
                 }
             } catch (NumberFormatException | ArithmeticException invalid) {
                 skipped++;

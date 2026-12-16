@@ -89,7 +89,9 @@ public final class KikoAgentChecks {
                         JsonObject toolResult = json(input.get(5).getAsJsonObject().get("output").getAsString());
                         JsonObject placement = toolResult.getAsJsonArray("placements").get(0).getAsJsonObject();
                         assert placement.get("name").getAsString().equals("刷铁机");
-                        assert !placement.has("owner");
+                        assert placement.getAsJsonObject("owner").equals(json("""
+                            {"name":"Alex","uuid":"b8361a16-f4ca-4faf-85ae-8164f6917eab"}
+                            """));
                         assert placement.getAsJsonArray("position").get(2).getAsInt() == -12;
                         yield response("""
                             {"status":"completed","output":[{"type":"reasoning","summary":[{"type":"summary_text","text":"隐藏记录"}]},

@@ -288,6 +288,11 @@ public final class KikoAnthropicChecks {
             assert skillRes.getAsJsonArray("unlocked_toolsets").toString().contains("world_scan");
             assert fullTools.unlockedToolsets().contains(KikoTools.Toolset.WORLD_SCAN);
             assert fullTools.activeDefinitions(job).stream().anyMatch(d -> "find_schematics".equals(d.get("name").getAsString()));
+            for (String tool : List.of("get_schematic_info", "read_schematic_blocks", "read_schematic_block_data",
+                "read_schematic_entities", "compare_schematic")) {
+                assert fullTools.activeDefinitions(job).stream().anyMatch(d -> tool.equals(d.get("name").getAsString()));
+                assert KikoAgent.isReadOnlyTool(tool);
+            }
         }
     }
 

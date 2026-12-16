@@ -19,6 +19,11 @@
     set_skill_scope: "设置技能作用用户范围",
     delete_skill: "删除自定义技能",
     find_schematics: "查找 Syncmatica 投影",
+    get_schematic_info: "读取投影详情",
+    read_schematic_blocks: "读取投影方块布局",
+    read_schematic_block_data: "读取投影方块状态与方块实体",
+    read_schematic_entities: "读取投影实体",
+    compare_schematic: "比对投影与现场",
     get_missing_materials: "统计投影缺料",
     get_player_info: "查询玩家状态与位置",
     get_player_inventory: "读取玩家背包",
@@ -158,6 +163,14 @@
       case "find_schematics":
         summary = obj.query !== undefined ? `query: "${obj.query}"` : "";
         break;
+      case "get_schematic_info":
+      case "get_missing_materials":
+        summary = obj.placement_id ? `放置 UUID ${obj.placement_id}` : "";
+        break;
+      case "read_schematic_entities":
+      case "compare_schematic":
+        summary = `${String(obj.axis || "y").toUpperCase()} 轴 · ${Array.isArray(obj.layers) && obj.layers.length ? "层 " + obj.layers.join(", ") : "全部层"} · ${obj.placement_id || ""}`;
+        break;
       case "mcw_wiki_read":
         summary = obj.title
           ? `${obj.lang && obj.lang !== "zh" ? `[${obj.lang}] ` : ""}title: "${obj.title}"`
@@ -216,10 +229,12 @@
       case "warehouse_set_stonecutters":
         summary = `"${obj.name || ""}" [${obj.action || ""}]${Array.isArray(obj.positions) && obj.positions.length ? ` (${obj.positions.length} 处)` : ""}`;
         break;
+      case "read_schematic_block_data":
       case "read_block_data":
         summary = obj.mode === "positions"
           ? `positions (${Array.isArray(obj.positions) ? obj.positions.length : 0} 处)`
           : `region (${obj.x1},${obj.y1},${obj.z1}) → (${obj.x2},${obj.y2},${obj.z2})`;
+        if (obj.placement_id) summary = `${obj.placement_id} · ${summary}`;
         break;
       case "shulker_box_transfer":
         summary = `${obj.action || ""} ${obj.item || ""} ×${obj.count ?? ""} (slot ${obj.slot ?? ""})`;
@@ -274,8 +289,10 @@
           ? `list_types (${obj.dimension || "current"})`
           : `${obj.feature || ""} [${obj.mode || "nearest"}] r=${obj.radius ?? ""}`;
         break;
+      case "read_schematic_blocks":
       case "read_blocks":
         summary = `(${obj.x1},${obj.y1},${obj.z1}) → (${obj.x2},${obj.y2},${obj.z2})`;
+        if (obj.placement_id) summary = `${obj.placement_id} · ${summary}`;
         break;
       case "execute_command":
         summary = obj.command ? String(obj.command) : "";

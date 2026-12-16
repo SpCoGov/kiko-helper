@@ -50,8 +50,13 @@ public final class KikoTools implements AutoCloseable {
             new Hint("handover_to_kiko", "向主麦泽交接物品"),
             new Hint("dispatch_workers", "派工作分身并行执行")
         )),
-        WORLD_SCAN("world_scan", "区域扫描、潜影盒明细、周围实体与投影核料", List.of(
-            new Hint("find_schematics", "查共享投影"),
+        WORLD_SCAN("world_scan", "区域扫描、潜影盒明细、周围实体、投影详情与核料", List.of(
+            new Hint("find_schematics", "查投影和共享者"),
+            new Hint("get_schematic_info", "查投影尺寸、范围、变换、数量及子区域"),
+            new Hint("read_schematic_blocks", "读投影方块布局与分层图"),
+            new Hint("read_schematic_block_data", "读投影方块状态、告示牌与容器内容"),
+            new Hint("read_schematic_entities", "按层读投影实体、位置与朝向"),
+            new Hint("compare_schematic", "按 X、Y 或 Z 层比对投影与现场的方块、容器及实体"),
             new Hint("get_missing_materials", "算投影缺料"),
             new Hint("read_containers", "区域容器批量盘点"),
             new Hint("read_shulker_boxes", "读潜影盒内容"),
@@ -383,6 +388,7 @@ public final class KikoTools implements AutoCloseable {
         } catch (JsonParseException | IllegalStateException invalid) {
             return error("工具参数不是有效的 JSON 对象。");
         }
+        KikoWorldToolDefs.schematicDefaults(name, input);
         if (!input.keySet().equals(tool.fields().keySet()) || !tool.fields().entrySet().stream()
             .allMatch(entry -> valid(input.get(entry.getKey()), entry.getValue()))) {
             return error("工具参数不符合定义。");

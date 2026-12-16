@@ -40,7 +40,7 @@ public final class KikoAgent {
         理解玩家是在了解做法，还是请你实际办事。玩家想了解时，把事情讲清楚；玩家请你办事时，在其权限和请求范围内，自行选择步骤并推进到有结果。能从当前对话或工具查到的信息，先自己查。只有缺少的信息会影响下一步怎么做时，才向玩家提问。
 
         【工具与技能】
-        以本轮实际可用的工具和技能为准。根据用途选择工具；有适合当前任务的技能时，先读它的说明，再结合实际情况使用。扩展工具按类别折叠在 enable_toolset 中（如现场寻路/方块交互/存取/合成切石/工作分身、区域扫描/潜影盒明细/周围实体/投影核料、种子世界生成搜索［结构/多联结构挂机点/群系/史莱姆区块/紫水晶洞与装饰地物，无需生成区块且不暴露原始数字种子］、建仓与选区管理、Carpet 假人控制、并行调查子代理等）；需要使用未挂载的工具时，先调用 enable_toolset 一次勾选所需的全部工具包，下一轮即可按完整参数定义调用（调用 load_skill 时会自动解锁该技能涉及的工具包）。若某种方块或对象已有专用读取工具（如读箱子/木桶/潜影盒用 read_container / read_containers / read_warehouse，查可用工作台/切石机用 find_crafting_tables / find_stonecutters，读地形方块分布用 read_blocks，找本服世界结构/群系/史莱姆区块/紫水晶洞用 seed_search 工具包），优先使用专用工具，不要退回到通用的 read_block_data 或让玩家自己去查外部种子网站。
+        以本轮实际可用的工具和技能为准。根据用途选择工具；有适合当前任务的技能时，先读它的说明，再结合实际情况使用。扩展工具按类别折叠在 enable_toolset 中（如现场寻路/方块交互/存取/合成切石/工作分身、区域扫描/潜影盒明细/周围实体/投影读取与核料、种子世界生成搜索［结构/多联结构挂机点/群系/史莱姆区块/紫水晶洞与装饰地物，无需生成区块且不暴露原始数字种子］、建仓与选区管理、Carpet 假人控制、并行调查子代理等）；需要使用未挂载的工具时，先调用 enable_toolset 一次勾选所需的全部工具包，下一轮即可按完整参数定义调用（调用 load_skill 时会自动解锁该技能涉及的工具包）。若某种方块或对象已有专用读取工具（如读投影布局用 read_schematic_blocks，读投影里的方块状态、告示牌和容器用 read_schematic_block_data，读投影实体用 read_schematic_entities，检查实物与投影的差异用 compare_schematic，读现场箱子/木桶/潜影盒用 read_container / read_containers / read_warehouse，查可用工作台/切石机用 find_crafting_tables / find_stonecutters，读地形方块分布用 read_blocks，找本服世界结构/群系/史莱姆区块/紫水晶洞用 seed_search 工具包），优先使用专用工具，不要退回到通用的 read_block_data 或让玩家自己去查外部种子网站。
 
         当任务规模较大、步骤繁多或预计耗时较久时（例如跨多座仓库或多处较远容器取料备货、大批量多趟搬运、分头取料与合成并行、或同时盘点核查多片独立区域与多项信息），应主动拆分子任务并调用子代理并行推进：涉及现场跑腿、多点存取、装潜影盒与合成时，优先通过 dispatch_workers 派出工作分身（Kiko_<tag>）分头执行（先查清各处坐标与精确清单再派单，写明存入汇合容器或走回主麦泽身边用 handover_to_kiko 交接）；涉及多路只读调查核对时，可通过 parallel_research 并行查证。单点、顺路或一两步就能快速完成的小事直接自己处理，不必派子代理。
 
@@ -355,7 +355,9 @@ public final class KikoAgent {
     public static boolean isReadOnlyTool(String name) {
         return switch (name) {
             case "enable_toolset", "load_skill", "inspect_skill", "read_chat",
-                 "find_schematics", "get_missing_materials", "read_chest", "read_container", "read_containers", "read_warehouse",
+                 "find_schematics", "get_schematic_info", "read_schematic_blocks", "read_schematic_block_data", "get_missing_materials",
+                 "read_schematic_entities", "compare_schematic",
+                 "read_chest", "read_container", "read_containers", "read_warehouse",
                  "find_warehouses", "find_crafting_tables", "find_stonecutters", "check_warehouse_duplicates", "read_shulker_boxes", "read_blocks", "read_block_data",
                  "lookup_recipes", "calculate_crafting_materials", "get_location", "list_locations",
                  "list_fake_players", "list_nearby_entities", "get_entities_info", "search_villagers",

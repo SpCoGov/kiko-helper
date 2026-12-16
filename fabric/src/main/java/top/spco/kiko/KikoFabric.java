@@ -19,6 +19,7 @@ import top.spco.kiko.world.KikoVillagers;
 import top.spco.kiko.world.KikoWarehouseVisualizer;
 import top.spco.kiko.world.KikoWorld;
 import ch.endte.syncmatica.Syncmatica;
+import ch.endte.syncmatica.extended_core.PlayerIdentifier;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
@@ -300,6 +301,13 @@ public final class KikoFabric implements DedicatedServerModInitializer {
                     row.addProperty("id", placement.getId().toString());
                     row.addProperty("display_name", placement.getName());
                     row.addProperty("file_name", placement.getFileName());
+                    var owner = placement.getOwner();
+                    if (owner != null && !PlayerIdentifier.MISSING_PLAYER_UUID.equals(owner.uuid)) {
+                        var sharedBy = new JsonObject();
+                        sharedBy.addProperty("name", owner.getName());
+                        sharedBy.addProperty("uuid", owner.uuid == null ? null : owner.uuid.toString());
+                        row.add("owner", sharedBy);
+                    }
                     row.add("origin", placement.getOrigin().toJson());
                     placements.add(row);
                 }
