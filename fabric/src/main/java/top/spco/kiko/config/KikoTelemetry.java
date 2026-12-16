@@ -141,14 +141,14 @@ public final class KikoTelemetry {
     }
 
     /**
-     * 开启一个新的阶段计时器并写入服务端诊断日志。
+     * 记录阶段耗时，只有 DEBUG 级别才输出逐步诊断日志。
      */
     public Step beginStep(String name, String detail) {
         var step = new Step(name, detail);
         synchronized (calls) {
             calls.active.put(step.id, step);
         }
-        LOG.info("麦泽计时 开始 id={} source={} stage={} detail={}", step.id, source, name, detail);
+        LOG.debug("麦泽计时 开始 id={} source={} stage={} detail={}", step.id, source, name, detail);
         return step;
     }
 
@@ -209,7 +209,7 @@ public final class KikoTelemetry {
                 var timing = snapshot(System.currentTimeMillis(), status);
                 calls.active.remove(id);
                 calls.timings.add(timing);
-                LOG.info("麦泽计时 结束 id={} source={} stage={} elapsedMs={} status={} detail={}",
+                LOG.debug("麦泽计时 结束 id={} source={} stage={} elapsedMs={} status={} detail={}",
                     id, source, name, timing.durationMs(), status, detail);
             }
         }

@@ -5,8 +5,16 @@ import top.spco.kiko.ai.OpenAi;
 import top.spco.kiko.config.KikoAiConfig;
 import top.spco.kiko.config.KikoTelemetry;
 import com.google.gson.JsonObject;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -17,7 +25,39 @@ import java.util.concurrent.TimeUnit;
 public final class TimingChecks {
     private TimingChecks() {}
 
+    private static void logLevels() {
+        var logger = (Logger) LogManager.getLogger(KikoTelemetry.class);
+        var oldLevel = logger.getLevel();
+        boolean additive = logger.isAdditive();
+        var events = new ArrayList<Level>();
+        var capture = new AbstractAppender("kiko-timing-test", null, null, false, Property.EMPTY_ARRAY) {
+            @Override public void append(LogEvent event) {
+                if (event.getMessage().getFormattedMessage().startsWith("麦泽计时 ")) events.add(event.getLevel());
+            }
+        };
+        capture.start();
+        logger.addAppender(capture);
+        try {
+            logger.setAdditive(false);
+            var calls = new KikoTelemetry("main");
+            logger.setLevel(Level.INFO);
+            calls.beginStep("读取对话上下文", "测试").close();
+            assert events.isEmpty() : "INFO 不应记录逐步计时 " + events;
+            logger.setLevel(Level.DEBUG);
+            calls.beginStep("模型请求", "测试").close();
+            assert events.equals(List.of(Level.DEBUG, Level.DEBUG)) : events;
+            assert calls.takeBatch().timings().size() == 2 : "调整日志级别不能影响 Web 计时";
+        } finally {
+            logger.setLevel(oldLevel);
+            logger.setAdditive(additive);
+            logger.removeAppender(capture);
+            capture.stop();
+        }
+        System.out.println("PASS · 阶段计时仅 DEBUG 输出，INFO 与 DEBUG 均保留面板数据");
+    }
+
     public static void check(Path root, KikoAiConfig config) throws Exception {
+        logLevels();
         // 1. 活动中的计时阶段不会被 takeBatch 提前冲刷，中断关闭时自动记为 cancelled
         var telemetry = new KikoTelemetry("main");
         var pending = telemetry.beginStep("等待模型", "测试");
