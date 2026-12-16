@@ -364,6 +364,15 @@ public final class KikoSessionChecks {
         Files.createFile(entry.resolve(".disabled"));
         assert !SkillCatalog.load(directory).entries.containsKey("inventory");
         assert catalog.entries.containsKey("inventory");
+        assert catalog.entries.get("elytra_flight").body().contains("kiko_fly_to");
+        SkillCatalog.setSkillEnabled(directory, "elytra_flight", false);
+        assert !SkillCatalog.load(directory).entries.containsKey("elytra_flight");
+        assert SkillCatalog.load(directory).entries.containsKey("blueprint_lookup");
+        SkillCatalog.setSkillEnabled(directory, "elytra_flight", true);
+        SkillCatalog.setSkillUsers(directory, "elytra_flight", List.of("Alice"));
+        assert !SkillCatalog.load(directory).forOwner("uuid-bob", "Bob").entries.containsKey("elytra_flight");
+        assert SkillCatalog.load(directory).forOwner("uuid-alice", "Alice").entries.containsKey("elytra_flight");
+        SkillCatalog.setSkillUsers(directory, "elytra_flight", List.of());
         Path builtin = Files.createDirectory(directory.resolve("blueprint_lookup"));
         Path override = builtin.resolve("SKILL.md");
         Files.writeString(override, "---\nname: blueprint_lookup\ndescription: 服内流程\n---\n按服内仓库盘点。");

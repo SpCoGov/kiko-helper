@@ -15,6 +15,7 @@ import java.util.function.IntConsumer;
 public final class KikoEntityLease {
     private static final Set<String> BODY_TOOLS = Set.of(
         "kiko_walk_to",
+        "kiko_fly_to",
         "interact_blocks",
         "manage_special_slot",
         "consume_item",

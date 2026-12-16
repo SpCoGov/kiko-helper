@@ -43,6 +43,30 @@ public final class KikoNavigator {
      */
     public record Stop(BlockPos pos, int range) {}
 
+    /** 管理员移动方式，火箭预算在整条路线中共享。 */
+    public record Travel(Mode mode, int maxRockets, boolean particles) {
+        public enum Mode { AUTO, WALK, FLY }
+        public static final Travel AUTO = new Travel(Mode.AUTO, Integer.MAX_VALUE);
+        public static final Travel WALK = new Travel(Mode.WALK, 0);
+        public static final Travel FLY = fly(Integer.MAX_VALUE);
+
+        public Travel(Mode mode, int maxRockets) {
+            this(mode, maxRockets, false);
+        }
+
+        public Travel withParticles(boolean show) {
+            return new Travel(mode, maxRockets, show);
+        }
+
+        public static Travel fly(int maxRockets) {
+            return new Travel(Mode.FLY, maxRockets);
+        }
+
+        boolean useWings(double horizontal, boolean gliding) {
+            return mode == Mode.FLY || (mode == Mode.AUTO && (gliding || horizontal >= 32));
+        }
+    }
+
     /**
      * 路线参数解析结果。
      */
@@ -301,7 +325,7 @@ public final class KikoNavigator {
         if (parsed.error() != null) return Map.of("error", parsed.error());
         KikoBlockInteract.cancel(kiko);
         KikoVillagers.cancel(kiko);
-        return startWalk(kiko, parsed.stops());
+        return startWalk(kiko, parsed.stops(), false);
     }
 
     public static int walkToCommand(CommandSourceStack source, BlockPos goal, int range) {
@@ -342,7 +366,7 @@ public final class KikoNavigator {
         String routeDesc = multi ? "共 " + stops.size() + " 个节点，终点 " + coordText : coordText;
         KikoBlockInteract.cancel(kiko);
         KikoVillagers.cancel(kiko);
-        Object started = startWalk(kiko, stops);
+        Object started = startWalk(kiko, stops, false);
         if (started instanceof Map<?, ?> immediate) {
             Object err = immediate.get("error");
             if (err != null) {
@@ -422,10 +446,21 @@ public final class KikoNavigator {
     }
 
     static Object startWalk(KikoPlayer kiko, BlockPos goal, int range) {
-        return startWalk(kiko, List.of(new Stop(goal, range)));
+        return startWalk(kiko, List.of(new Stop(goal, range)), false);
     }
 
-    static Object startWalk(KikoPlayer kiko, List<Stop> stops) {
+    static Object startWalk(KikoPlayer kiko, List<Stop> stops, boolean particles) {
+        if (KikoElytra.active(kiko)) return Map.of("error", "鞘翅飞行中，请先等麦泽着陆。");
+        return startKikoWalk(kiko, stops, particles);
+    }
+
+    /** 飞行任务内部的起飞点转移，其他工具仍受飞行互斥保护。 */
+    static Object walkToLaunch(KikoPlayer kiko, BlockPos pos, boolean particles) {
+        if (!KikoElytra.active(kiko)) return Map.of("error", "起飞任务已结束。");
+        return startKikoWalk(kiko, List.of(new Stop(pos, 0)), particles);
+    }
+
+    private static Object startKikoWalk(KikoPlayer kiko, List<Stop> stops, boolean particles) {
         String err = validateRouteParams(kiko, stops);
         if (err != null) return Map.of("error", err);
 
@@ -436,7 +471,7 @@ public final class KikoNavigator {
             cancelActive("interrupted", "新的寻路任务取代了当前行程。");
         }
 
-        return launchActorWalk(kiko, kikoDriver(kiko), stops, walk -> {
+        return launchActorWalk(kiko, kikoDriver(kiko), stops, particles, walk -> {
             if (kiko.isWorker()) {
                 WORKER_WALKS.put(kiko, walk);
             } else {
@@ -454,11 +489,11 @@ public final class KikoNavigator {
         if (err != null) return Map.of("error", err);
 
         cancelExternal(actor, "新的寻路任务取代了当前行程。");
-        return launchActorWalk(actor, driver, stops, walk -> EXTERNAL_WALKS.put(actor, walk));
+        return launchActorWalk(actor, driver, stops, false, walk -> EXTERNAL_WALKS.put(actor, walk));
     }
 
     private static Object launchActorWalk(ServerPlayer actor, Driver driver, List<Stop> stops,
-                                          Consumer<KikoNavigationWalk> registerWalk) {
+                                          boolean particles, Consumer<KikoNavigationWalk> registerWalk) {
         ServerLevel level = actor.level();
         var direct = KikoWorldSnapshot.directView(level);
         BlockPos start = KikoPathfinder.resolveStart(direct, actor.getX(), actor.getY(), actor.getZ());
@@ -485,13 +520,17 @@ public final class KikoNavigator {
             return KikoNavigationWalk.buildRouteOutcome("arrived", actor, stops, stops.size(), preVisited, 0, 0, 0, 0, null);
         }
 
-        var walk = new KikoNavigationWalk(actor, driver, level, stops, initialStopIdx, preVisited);
+        var walk = new KikoNavigationWalk(actor, driver, level, stops, initialStopIdx, preVisited, particles);
         walk.startAsyncSearch(start, KikoNavigationWalk.SearchMode.INITIAL, initialStopIdx);
         registerWalk.accept(walk);
         return walk.result;
     }
 
     private static String validateRouteParams(ServerPlayer actor, List<Stop> stops) {
+        return validateRouteParams(actor, stops, true);
+    }
+
+    static String validateRouteParams(ServerPlayer actor, List<Stop> stops, boolean walking) {
         if (stops == null || stops.isEmpty()) {
             return "寻路节点列表不能为空。";
         }
@@ -509,6 +548,7 @@ public final class KikoNavigator {
             if (!level.isInWorldBounds(s.pos()) || !level.getWorldBorder().isWithinBounds(s.pos())) {
                 return multi ? "第 " + (i + 1) + " 个节点坐标超出当前世界范围。" : "目标坐标超出当前世界范围。";
             }
+            if (!walking) continue;
             Vec3 from = i == 0 ? actor.position() : Vec3.atBottomCenterOf(stops.get(i - 1).pos());
             double legDist = from.distanceTo(Vec3.atBottomCenterOf(s.pos()));
             if (legDist > MAX_STRAIGHT_DISTANCE) {

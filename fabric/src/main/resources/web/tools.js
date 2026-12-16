@@ -30,6 +30,7 @@
     get_kiko_inventory: "读取麦泽自身背包",
     manage_special_slot: "管理装备栏与副手",
     consume_item: "进食或饮用",
+    kiko_fly_to: "鞘翅飞行",
     get_world_info: "查询世界时间与天气",
     read_blocks: "扫描世界方块区域",
     read_block_data: "批量读取方块状态与数据",
@@ -243,6 +244,9 @@
         break;
       case "container_shulker_transfer":
         summary = `${obj.direction || ""} (${Array.isArray(obj.items) ? obj.items.length : 0} 项, slot ${obj.shulker_slot ?? ""})`;
+        break;
+      case "kiko_fly_to":
+        summary = `落点 (${obj.x}, ${obj.y}, ${obj.z}) · ${obj.max_rockets ? "最多 " + obj.max_rockets + " 次烟花助推" : "无动力滑翔"}`;
         break;
       case "consume_item":
         summary = `${obj.item || ""} ×1 · ${obj.slot === 40 ? "副手" : "背包格 " + obj.slot}`;

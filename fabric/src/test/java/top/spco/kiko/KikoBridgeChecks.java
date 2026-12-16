@@ -101,7 +101,10 @@ public final class KikoBridgeChecks {
                 "name", "hopper_stock", "description", "统计东西两仓漏斗", "instructions", editedBody, "scope_users", List.of()));
             assert result(tools.call("update_skill", updateArgs)).get("updated").getAsString().equals("hopper_stock");
             assert result(tools.call("load_skill", "{\"name\":\"hopper_stock\"}")).get("instructions").getAsString().equals(editedBody);
-            assert result(tools.call("inspect_skill", "{\"name\":\"\"}")).get("count").getAsInt() == 2;
+            assert result(tools.call("inspect_skill", "{\"name\":\"\"}")).get("count").getAsInt() == 3;
+            var flight = result(tools.call("load_skill", "{\"name\":\"elytra_flight\"}"));
+            assert flight.get("instructions").getAsString().contains("manage_special_slot");
+            assert flight.get("instructions").getAsString().contains("minecraft:firework_rocket");
 
             // 用户限定技能可见性、@s 归一化、防昵称冒充及内置技能 .users 旁路限定
             assert SkillCatalog.resolveAndNormalizeUsers(List.of("@s"), "uuid-alice", "Alice").equals(List.of("Alice"));
@@ -138,7 +141,7 @@ public final class KikoBridgeChecks {
             var file = folder.resolve("SKILL.md");
             String saved = Files.readString(file);
             Files.createFile(folder.resolve(".disabled"));
-            for (String id : List.of("hopper_stock", "blueprint_lookup")) {
+            for (String id : List.of("hopper_stock", "blueprint_lookup", "elytra_flight")) {
                 try { original.create(root, id, "覆盖测试", "新步骤"); throw new AssertionError("duplicate accepted"); }
                 catch (FileAlreadyExistsException expected) { assert Files.readString(file).equals(saved); }
             }

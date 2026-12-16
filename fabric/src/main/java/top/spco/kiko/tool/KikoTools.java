@@ -35,6 +35,7 @@ public final class KikoTools implements AutoCloseable {
     public enum Toolset {
         LOGISTICS_ACTION("logistics_action", "现场移动、方块交互、存取、合成切石与工作分身", List.of(
             new Hint("kiko_walk_to", "寻路移动"),
+            new Hint("kiko_fly_to", "穿鞘翅滑翔或用烟花火箭助推飞往落点"),
             new Hint("interact_blocks", "与世界方块交互"),
             new Hint("manage_special_slot", "穿脱装备、存取副手与交换主副手"),
             new Hint("consume_item", "吃食物、喝药水或牛奶等饮品"),
@@ -434,6 +435,8 @@ public final class KikoTools implements AutoCloseable {
                 ? "设置仓库「" + input.get("name").getAsString().strip() + "」工作台" : baseActivity;
             case "warehouse_set_stonecutters" -> !input.get("name").getAsString().isBlank() && input.get("name").getAsString().length() <= 24
                 ? "设置仓库「" + input.get("name").getAsString().strip() + "」切石机" : baseActivity;
+            case "kiko_fly_to" -> "鞘翅飞往 (" + input.get("x").getAsInt() + ", "
+                + input.get("y").getAsInt() + ", " + input.get("z").getAsInt() + ")";
             case "kiko_walk_to", "fake_player_walk_to" -> {
                 boolean isBot = name.equals("fake_player_walk_to");
                 var wps = input.getAsJsonArray("waypoints");

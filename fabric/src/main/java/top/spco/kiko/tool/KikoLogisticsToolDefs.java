@@ -189,6 +189,17 @@ final class KikoLogisticsToolDefs {
             containerShulkerFields, args -> live.run("container_shulker_transfer", args));
 
         if (role != KikoTools.Role.EXTERNAL_PRIMARY && !externalRestricted) {
+            registry.register("kiko_fly_to", "鞘翅飞行",
+                "用已穿好的鞘翅飞向同维度的目标，坐标为落地后脚所在的方块。先读 elytra_flight 技能。"
+                    + "直接传最终目的地，无固定航程上限。低处受阻时会尝试垂直起飞再转向高处出口，或寻找附近可达的起飞点，入水后会尝试上浮续飞。"
+                    + "平地和液面起飞需在快捷栏或副手放置不含爆炸效果的烟花火箭。"
+                    + "自动分段规划、避障、恢复航线、按需助推和减速降落。下界和低顶洞穴会沿通道上下绕行，撞顶后尝试恢复。地形危险、耐久或燃料不足时可备降，核对实际落点、消耗和受伤情况。",
+                Map.of("dimension", schema(Map.of("type", "string", "description", "当前维度 ID 或空串。")),
+                    "x", integer, "y", integer, "z", integer,
+                    "max_rockets", schema(Map.of("type", "integer", "minimum", 0, "maximum", Integer.MAX_VALUE,
+                        "description", "整趟行程的点火次数上限，包含绕行和重新起飞。0 表示只滑翔，需要足够高度差。"))),
+                args -> live.run("kiko_fly_to", args));
+
             registry.register("consume_item", "进食或饮用",
                 "让当前执行体按原版规则吃或喝一份自己持有的物品，无需点击方块。先用 get_kiko_inventory 核对物品、药水种类与槽位。"
                     + "可用快捷栏、主背包或副手。自动等到使用结束，返回使用前后的物品、饥饿值和当前效果。"

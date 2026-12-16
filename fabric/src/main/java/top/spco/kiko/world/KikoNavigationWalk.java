@@ -99,9 +99,11 @@ final class KikoNavigationWalk {
     private double bestWaypointDist = Double.POSITIVE_INFINITY;
     private int ticksWithoutProgress;
     private boolean pausedForMob;
+    private final boolean particles;
+    private int nextParticleTick;
 
     KikoNavigationWalk(ServerPlayer actor, KikoNavigator.Driver driver, ServerLevel level,
-                       List<KikoNavigator.Stop> stops, int initialStopIndex, List<Map<String, Object>> preVisited) {
+                       List<KikoNavigator.Stop> stops, int initialStopIndex, List<Map<String, Object>> preVisited, boolean particles) {
         this.actor = actor;
         this.driver = driver;
         this.level = level;
@@ -112,6 +114,7 @@ final class KikoNavigationWalk {
             : Math.min(MAX_ROUTE_WALK_TICKS, MAX_WALK_TICKS * stops.size());
         this.visitedStops = new ArrayList<>(preVisited);
         this.currentStopIndex = initialStopIndex;
+        this.particles = particles;
     }
 
     private KikoNavigator.Stop currentStop() {
@@ -370,6 +373,10 @@ final class KikoNavigationWalk {
         }
 
         KikoNavigationSupport.openDoorsAhead(level, actor, plan, waypointIndex, toggledDoors);
+        if (particles && totalTicks >= nextParticleTick) {
+            showPath();
+            nextParticleTick = totalTicks + KikoPathParticles.INTERVAL;
+        }
 
         if (isParkour) {
             driveParkourStep(prev, wp, parkourGapDist);
@@ -639,6 +646,25 @@ final class KikoNavigationWalk {
             return a.getY() == nextFirst.getY() && !needsPrecision(waypointIndex);
         }
         return false;
+    }
+
+    private void showPath() {
+        var line = new KikoPathParticles(actor.position(), false);
+        if (appendPath(line, plan, waypointIndex) && prefetchedNextPlan != null && prefetchedForStopIndex == currentStopIndex + 1
+            && plan.path().getLast().equals(prefetchedNextPlan.path().getFirst())) {
+            appendPath(line, prefetchedNextPlan, 1);
+        }
+        line.send(level);
+    }
+
+    private boolean appendPath(KikoPathParticles line, KikoPathfinder.Plan route, int start) {
+        var path = route.path();
+        for (int i = start; i < path.size() && !line.full(); i++) {
+            var pos = path.get(i);
+            if (!level.isLoaded(pos)) return false;
+            line.step(waypointTarget(pos), i > 0 && KikoPathfinder.isParkourStep(path.get(i - 1), pos));
+        }
+        return !line.full();
     }
 
     private Vec3 waypointTarget(BlockPos wp) {

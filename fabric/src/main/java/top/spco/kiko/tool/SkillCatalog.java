@@ -29,7 +29,7 @@ import java.util.TreeMap;
 /**
  * 麦泽可复用技能（{@code SKILL.md}）目录扫描、解析、原子持久化与按用户权限过滤仓库。
  *
- * <p>合并内置技能（{@code blueprint_lookup}）与服内 {@code config/kiko/skills/} 自定义技能，
+ * <p>合并内置技能与服内 {@code config/kiko/skills/} 自定义技能，
  * 支持 UTF-8 BOM 兼容解析、{@code .disabled} 停用标记、{@code users} 前置头或 {@code .users} 伴生文件的用户范围过滤。
  */
 public final class SkillCatalog {
@@ -38,6 +38,7 @@ public final class SkillCatalog {
     private static final Logger LOG = LogUtils.getLogger();
     private static final String STAGING_PREFIX = ".kiko-create-";
     private static final String USERS_MARKER = ".users";
+    private static final List<String> BUILTINS = List.of("blueprint_lookup", "elytra_flight");
 
     public record Skill(String name, String description, String body, List<String> allowedUsers) {
         public Skill(String name, String description, String body) {
@@ -249,13 +250,18 @@ public final class SkillCatalog {
         }
     }
 
+    private static byte[] builtinBytes(String id) throws IOException {
+        try (var in = SkillCatalog.class.getResourceAsStream("/skills/" + id + "/SKILL.md")) {
+            if (in == null) throw new IOException("缺少内置 Skill " + id);
+            return in.readAllBytes();
+        }
+    }
+
     public static SkillCatalog load(Path directory) throws IOException {
         var byName = new TreeMap<String, Skill>();
         var disabled = new HashSet<String>();
-        try (var in = SkillCatalog.class.getResourceAsStream("/skills/blueprint_lookup/SKILL.md")) {
-            if (in == null) throw new IOException("缺少内置 Skill。");
-            var builtin = parse("blueprint_lookup", new String(in.readAllBytes(), StandardCharsets.UTF_8));
-            byName.put(builtin.name(), builtin);
+        for (String id : BUILTINS) {
+            byName.put(id, parse(id, new String(builtinBytes(id), StandardCharsets.UTF_8)));
         }
         if (directory != null && Files.exists(directory)) {
             try (var paths = Files.list(directory)) {
@@ -310,7 +316,7 @@ public final class SkillCatalog {
         if (bytes.length > MAX_FILE_BYTES) throw new IllegalArgumentException("Skill 文件超过 32 KiB，请精简步骤。");
         var skill = parse(id, content);
         Path target = directory.resolve(id);
-        if (id.equals("blueprint_lookup") || entries.containsKey(id) || Files.exists(target, LinkOption.NOFOLLOW_LINKS))
+        if (BUILTINS.contains(id) || entries.containsKey(id) || Files.exists(target, LinkOption.NOFOLLOW_LINKS))
             throw new FileAlreadyExistsException(id);
         Files.createDirectories(directory);
         Path staging = Files.createTempDirectory(directory, STAGING_PREFIX);
@@ -350,7 +356,7 @@ public final class SkillCatalog {
         if (!base.equals(target.getParent()))
             throw new IllegalArgumentException("无效的 Skill 路径。");
 
-        boolean isBuiltin = "blueprint_lookup".equals(id);
+        boolean isBuiltin = BUILTINS.contains(id);
         if (!isBuiltin && !Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
             throw new NoSuchFileException(id);
         }
@@ -407,7 +413,7 @@ public final class SkillCatalog {
             Files.deleteIfExists(target.resolve(USERS_MARKER));
             return normalizedUsers;
         }
-        if ("blueprint_lookup".equals(id)) {
+        if (BUILTINS.contains(id)) {
             Path marker = target.resolve(USERS_MARKER);
             if (normalizedUsers.isEmpty()) {
                 Files.deleteIfExists(marker);
@@ -482,7 +488,7 @@ public final class SkillCatalog {
         if (!base.equals(target.getParent())) {
             throw new IllegalArgumentException("无效的 Skill 路径。");
         }
-        if (!"blueprint_lookup".equals(id) && !Files.isRegularFile(target.resolve("SKILL.md"), LinkOption.NOFOLLOW_LINKS)) {
+        if (!BUILTINS.contains(id) && !Files.isRegularFile(target.resolve("SKILL.md"), LinkOption.NOFOLLOW_LINKS)) {
             throw new NoSuchFileException(id);
         }
         Files.createDirectories(target);
@@ -506,11 +512,11 @@ public final class SkillCatalog {
         if (!base.equals(target.getParent())) {
             throw new IllegalArgumentException("无效的 Skill 路径。");
         }
-        boolean isBuiltin = "blueprint_lookup".equals(id);
+        boolean isBuiltin = BUILTINS.contains(id);
         if (isBuiltin) {
             Path skillFile = target.resolve("SKILL.md");
             if (!Files.isRegularFile(skillFile, LinkOption.NOFOLLOW_LINKS)) {
-                throw new IllegalArgumentException("内置技能「blueprint_lookup」不可删除，如需停用请使用 /kiko skill disable blueprint_lookup。");
+                throw new IllegalArgumentException("内置技能「" + id + "」不可删除，如需停用请使用 /kiko skill disable " + id + "。");
             }
             Files.deleteIfExists(skillFile);
             if (!Files.exists(target.resolve(".disabled"), LinkOption.NOFOLLOW_LINKS)
@@ -607,14 +613,15 @@ public final class SkillCatalog {
 
     public static List<SkillDetail> inspectAll(Path directory) {
         var map = new TreeMap<String, SkillDetail>();
-        try (var in = SkillCatalog.class.getResourceAsStream("/skills/blueprint_lookup/SKILL.md")) {
-            if (in != null) {
-                byte[] bytes = in.readAllBytes();
-                var builtin = parse("blueprint_lookup", new String(bytes, StandardCharsets.UTF_8));
+        for (String id : BUILTINS) {
+            try {
+                byte[] bytes = builtinBytes(id);
+                var builtin = parse(id, new String(bytes, StandardCharsets.UTF_8));
                 map.put(builtin.name(), new SkillDetail(builtin.name(), builtin.description(), builtin.body(),
                     true, false, true, bytes.length, 0L, "", List.of()));
+            } catch (IOException invalid) {
+                LOG.warn("无法查看内置 Skill {}: {}", id, invalid.getMessage());
             }
-        } catch (IOException ignored) {
         }
         if (directory != null && Files.exists(directory)) {
             try (var paths = Files.list(directory)) {

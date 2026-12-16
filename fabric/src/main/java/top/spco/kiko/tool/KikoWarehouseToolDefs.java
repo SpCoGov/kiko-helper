@@ -377,7 +377,7 @@ final class KikoWarehouseToolDefs {
 
         var scopeOnlyFields = new LinkedHashMap<String, JsonObject>();
         scopeOnlyFields.put("name", schema(Map.of("type", "string", "maxLength", 64,
-            "description", "要设置作用用户范围的技能目录名（支持自定义技能及内置技能 blueprint_lookup）。")));
+            "description", "要设置作用用户范围的技能目录名（支持自定义技能和内置技能）。")));
         scopeOnlyFields.put("scope_users", scopeUsersSchema);
 
         reg.register("set_skill_scope", "设置技能作用用户",

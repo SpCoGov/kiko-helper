@@ -222,7 +222,7 @@ public final class KikoWebAdminChecks {
             var sysPrompt = detail.getAsJsonObject("systemPrompt");
             assert sysPrompt.get("text").getAsString().contains("你叫麦泽");
             assert sysPrompt.get("enabledSkills").getAsString().contains("custom_test");
-            assert sysPrompt.get("builtinSkillsCount").getAsInt() == 1;
+            assert sysPrompt.get("builtinSkillsCount").getAsInt() == 2;
             assert sysPrompt.get("customSkillsCount").getAsInt() == 1;
             var ctxWin = detail.getAsJsonObject("contextWindow");
             assert ctxWin.get("lastInputTokens").getAsLong() == 2000;
@@ -296,10 +296,11 @@ public final class KikoWebAdminChecks {
             var skillsRes = json(http.send(HttpRequest.newBuilder(URI.create(root + "/api/skills"))
                 .header("Cookie", cookiePair).GET().build(), HttpResponse.BodyHandlers.ofString()).body());
             var skillsSummary = skillsRes.getAsJsonObject("summary");
-            assert skillsSummary.get("totalSkills").getAsInt() == 2;
-            assert skillsSummary.get("enabledSkills").getAsInt() == 2;
+            assert skillsSummary.get("totalSkills").getAsInt() == 3;
+            assert skillsSummary.get("enabledSkills").getAsInt() == 3;
             assert skillsSummary.get("totalLoadCalls").getAsInt() == 1;
             assert skillsRes.getAsJsonArray("catalog").toString().contains("blueprint_lookup");
+            assert skillsRes.getAsJsonArray("catalog").toString().contains("elytra_flight");
             assert skillsRes.getAsJsonArray("catalog").toString().contains("步骤正文");
             assert skillsRes.getAsJsonArray("recentEvents").size() == 1;
             long lastSkill = skillsRes.getAsJsonArray("recentEvents").get(0).getAsJsonObject().get("createdAt").getAsLong();
@@ -318,7 +319,7 @@ public final class KikoWebAdminChecks {
             assert disableRes.statusCode() == 200;
             var skillsAfterDisable = json(http.send(HttpRequest.newBuilder(URI.create(root + "/api/skills"))
                 .header("Cookie", cookiePair).GET().build(), HttpResponse.BodyHandlers.ofString()).body());
-            assert skillsAfterDisable.getAsJsonObject("summary").get("enabledSkills").getAsInt() == 1;
+            assert skillsAfterDisable.getAsJsonObject("summary").get("enabledSkills").getAsInt() == 2;
             assert skillsAfterDisable.getAsJsonObject("summary").get("disabledSkills").getAsInt() == 1;
 
             var enableRes = http.send(HttpRequest.newBuilder(URI.create(root + "/api/skills/manage"))

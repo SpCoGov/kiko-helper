@@ -3,6 +3,7 @@ package top.spco.kiko;
 import top.spco.kiko.config.KikoSettings;
 import top.spco.kiko.world.KikoBlockInteract;
 import top.spco.kiko.world.KikoConsume;
+import top.spco.kiko.world.KikoElytra;
 import top.spco.kiko.world.KikoNavigator;
 import top.spco.kiko.world.KikoVillagers;
 import com.google.common.collect.ImmutableMultimap;
@@ -37,6 +38,7 @@ import net.minecraft.server.network.FilteredText;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.server.players.PlayerList;
 import net.minecraft.util.ProblemReporter;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.portal.TeleportTransition;
@@ -72,6 +74,16 @@ public final class KikoPlayer extends ServerPlayer {
     private boolean formattingDisplayName;
     private Vec3 pendingMotion;
     private TeleportTransition respawnAt;
+    // 在原版伤害结算后、死亡保护或重生前取差值。护甲减免、无敌帧和完全格挡不会虚报伤害。
+    @Override
+    protected void actuallyHurt(ServerLevel level, DamageSource source, float amount) {
+        float health = getHealth();
+        float absorption = getAbsorptionAmount();
+        super.actuallyHurt(level, source, amount);
+        float lost = Math.max(0, health - getHealth());
+        float absorbed = Math.max(0, absorption - getAbsorptionAmount());
+        KikoElytra.recordDamage(this, source, lost + absorbed);
+    }
 
     private KikoPlayer(MinecraftServer server, ServerLevel level, GameProfile profile,
                        ClientInformation clientInformation, net.minecraft.network.Connection local, boolean worker) {
@@ -385,6 +397,7 @@ public final class KikoPlayer extends ServerPlayer {
     }
 
     public void leave() {
+        KikoElytra.cancel(this);
         KikoConsume.cancel(this);
         KikoVillagers.cancel(this);
         KikoBlockInteract.cancel(this);

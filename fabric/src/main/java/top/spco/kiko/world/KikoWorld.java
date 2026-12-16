@@ -87,6 +87,8 @@ public final class KikoWorld {
         info.put("health", player.getHealth());
         info.put("max_health", player.getMaxHealth());
         info.put("food_level", player.getFoodData().getFoodLevel());
+        info.put("on_ground", player.onGround());
+        info.put("fall_flying", player.isFallFlying());
         info.put("experience_level", player.experienceLevel);
         info.put("main_hand", BuiltInRegistries.ITEM.getKey(player.getMainHandItem().getItem()).toString());
         info.put("fake_player", isCarpetFakePlayer(player));

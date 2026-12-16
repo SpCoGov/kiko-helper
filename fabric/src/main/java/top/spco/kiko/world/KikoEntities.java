@@ -321,6 +321,7 @@ public final class KikoEntities {
 
         if (entity instanceof LivingEntity living) {
             info.put("health", round2(living.getHealth()));
+            if (living.isFallFlying()) info.put("fall_flying", true);
             info.put("max_health", round2(living.getMaxHealth()));
             if (living.getAbsorptionAmount() > 0.0F) {
                 info.put("absorption", round2(living.getAbsorptionAmount()));
@@ -618,6 +619,11 @@ public final class KikoEntities {
                 row.put("suspicious_stew_effects", stewEffects.effects().stream()
                     .map(e -> e.effect().getRegisteredName())
                     .toList());
+            }
+            var fireworks = stack.get(DataComponents.FIREWORKS);
+            if (fireworks != null) {
+                row.put("flight_duration", fireworks.flightDuration());
+                row.put("explosions", fireworks.explosions().size());
             }
             if (stack.isDamaged()) {
                 row.put("damage", stack.getDamageValue());

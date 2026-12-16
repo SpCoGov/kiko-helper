@@ -129,12 +129,13 @@ public final class KikoJob<C> {
         }
         if (!(result instanceof CompletableFuture<?> action)) return result;
         boolean watchable = switch (name) {
-            case "fake_player_walk_to", "kiko_walk_to", "interact_blocks", "consume_item", "trade_with_villager", "cycle_villager_trades" -> true;
+            case "fake_player_walk_to", "kiko_walk_to", "kiko_fly_to", "interact_blocks", "consume_item", "trade_with_villager", "cycle_villager_trades" -> true;
             default -> false;
         };
         if (watchable) watchWalk(action);
         var step = timings.beginStep("等待世界动作完成", name + " · " + switch (name) {
             case "kiko_walk_to", "fake_player_walk_to" -> "寻路计算、分段行走与到达判定";
+            case "kiko_fly_to" -> "等待鞘翅起飞、自动导航和着陆";
             case "interact_blocks" -> "接近目标、逐方块交互及等待状态变化";
             case "consume_item" -> "等待原版进食或饮用完成";
             default -> "等待游戏刻推进的异步操作";
@@ -373,6 +374,18 @@ public final class KikoJob<C> {
                             addQuantity(orderedKeys, quantities, label + item, moved);
                         }
                     }
+                }
+                case "kiko_fly_to" -> {
+                    if (out == null || !(out.get("player") instanceof JsonObject p)) continue;
+                    String action = switch (stringField(out, "status")) {
+                        case "arrived" -> "鞘翅飞行到达 ";
+                        case "landed" -> "鞘翅提前降落于 ";
+                        default -> "鞘翅飞行中断于 ";
+                    };
+                    addEvent(orderedKeys, rawEvents, actorPrefix + action + formatPos(p, "position")
+                        + "，助推 " + longField(out, "boosts") + " 次"
+                        + (longField(out, "detours") > 0 ? "，避障 " + longField(out, "detours") + " 次" : "")
+                        + (longField(out, "relaunches") > 0 ? "，重新起飞 " + longField(out, "relaunches") + " 次" : ""));
                 }
                 case "kiko_walk_to" -> {
                     if (out == null || (!"arrived".equals(stringField(out, "status")) && longField(out, "waypoints_completed") <= 0L)) continue;
