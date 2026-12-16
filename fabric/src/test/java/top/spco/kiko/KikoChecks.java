@@ -97,6 +97,9 @@ public final class KikoChecks {
         suites.add(new Suite("KikoSpecialSlotsChecks", () -> KikoSpecialSlotsChecks.check(memory)));
         suites.add(new Suite("KikoAuraChecks", () -> KikoAuraChecks.check()));
         suites.add(new Suite("KikoAuraControlChecks", () -> KikoAuraControlChecks.check(memory)));
+        suites.add(new Suite("AgentStoreChecks", () -> top.spco.kiko.session.AgentStoreChecks.check(dir)));
+        suites.addAll(top.spco.kiko.session.AgentRegressionChecks.suites(dir));
+        suites.addAll(top.spco.kiko.session.AgentStateChecks.suites(dir));
         suites.add(new Suite("KikoConsumeChecks", () -> KikoConsumeChecks.check(memory)));
         suites.add(new Suite("KikoElytraChecks", () -> KikoElytraChecks.check(memory)));
         suites.add(new Suite("KikoWorldEventChecks", () -> KikoWorldEventChecks.check(memory)));
