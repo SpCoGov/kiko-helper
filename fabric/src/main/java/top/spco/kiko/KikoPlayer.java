@@ -1,6 +1,7 @@
 package top.spco.kiko;
 
 import top.spco.kiko.config.KikoSettings;
+import top.spco.kiko.world.KikoAura;
 import top.spco.kiko.world.KikoBlockInteract;
 import top.spco.kiko.world.KikoConsume;
 import top.spco.kiko.world.KikoElytra;
@@ -78,6 +79,18 @@ public final class KikoPlayer extends ServerPlayer {
     private Vec3 pendingMotion;
     private TeleportTransition respawnAt;
     private BiConsumer<Attack, Entity> attackListener;
+    private final KikoAura aura = new KikoAura(this);
+
+    public KikoAura aura() {
+        return aura;
+    }
+
+    @Override
+    public void die(DamageSource source) {
+        aura.restore();
+        super.die(source);
+    }
+
     public record Attack(UUID attacker_uuid, String attacker_type, String attacker_name, float damage, String damage_type,
                          float raw_damage, float health_lost, float absorption_lost,
                          UUID direct_entity_uuid, String direct_entity_type) {}
@@ -421,6 +434,7 @@ public final class KikoPlayer extends ServerPlayer {
     }
 
     public void leave() {
+        aura.restore();
         KikoElytra.cancel(this);
         KikoConsume.cancel(this);
         KikoVillagers.cancel(this);

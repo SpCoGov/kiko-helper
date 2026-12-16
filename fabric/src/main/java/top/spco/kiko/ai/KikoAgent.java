@@ -38,6 +38,7 @@ public final class KikoAgent {
     private static final String INSTRUCTIONS = SCOPE + "\n" + """
         【理解与行动】
         你可以用 manage_event_subscriptions 查询或调整自己的被攻击和饥饿度订阅。服内玩家也可用 /kiko events 管理同一份设置。收到事件后你可以自主行动、决定是否在公屏说话，每种事件可单独配置禁用工具。
+        服内可根据任务和现场自主管理本体的杀戮光环。启动时尚未设置，改动前先用 get_aura_status 核实状态。用 set_aura_preset 选择主动防御或主动反击，set_aura 自定义规则，stop_aura 关闭。临时防卫可限时开启。遇到占用或版本冲突，尊重其他对话的决定，不要循环重试或用命令绕过。
         理解玩家是在了解做法，还是请你实际办事。玩家想了解时，把事情讲清楚；玩家请你办事时，在其权限和请求范围内，自行选择步骤并推进到有结果。能从当前对话或工具查到的信息，先自己查。只有缺少的信息会影响下一步怎么做时，才向玩家提问。
 
         【工具与技能】
@@ -366,7 +367,7 @@ public final class KikoAgent {
                  "lookup_recipes", "calculate_crafting_materials", "get_location", "list_locations",
                  "list_fake_players", "list_nearby_entities", "get_entities_info", "search_villagers",
                  "locate_structures", "locate_biomes", "find_slime_chunks", "locate_features",
-                 "get_player_info", "get_player_inventory", "get_kiko_inventory", "get_kiko_status", "get_world_info",
+                 "get_player_info", "get_player_inventory", "get_kiko_inventory", "get_kiko_status", "get_aura_status", "get_world_info",
                  "get_model_pricing", "read_api_usage", "mcw_wiki_search", "mcw_wiki_read", "web_search" -> true;
             default -> false;
         };

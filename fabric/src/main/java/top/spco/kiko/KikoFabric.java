@@ -5,6 +5,7 @@ import top.spco.kiko.ai.KikoIntent.Action;
 import top.spco.kiko.ai.WorkerDrops;
 import top.spco.kiko.session.KikoConversations;
 import top.spco.kiko.session.KikoEntityLease;
+import top.spco.kiko.world.AuraRules;
 import top.spco.kiko.world.KikoBlockData;
 import top.spco.kiko.world.KikoBlockInteract;
 import top.spco.kiko.world.KikoCarpet;
@@ -36,6 +37,8 @@ import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import net.fabricmc.api.DedicatedServerModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
@@ -53,6 +56,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.Permissions;
+import net.minecraft.world.entity.Mob;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.ToIntBiFunction;
@@ -81,6 +85,12 @@ public final class KikoFabric implements DedicatedServerModInitializer {
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> chats.playerJoined(handler.player));
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) ->
             chats.playerDisconnected(handler.player));
+        ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> chats.forgetAttacker(entity.getUUID()));
+        // 自然刷走的怪物没有死亡事件。跨维度或随区块卸载的生物仍可能回来。
+        ServerEntityEvents.ENTITY_UNLOAD.register((entity, level) -> {
+            if (entity instanceof Mob && entity.getRemovalReason() != null && entity.getRemovalReason().shouldDestroy())
+                chats.forgetAttacker(entity.getUUID());
+        });
         ServerTickEvents.END_SERVER_TICK.register(service::tick);
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             if (server.getTickCount() % 100 == 0) server.getAllLevels().forEach(WorkerDrops::retry);
@@ -122,6 +132,7 @@ public final class KikoFabric implements DedicatedServerModInitializer {
                 .then(Commands.literal("web")
                     .requires(source -> source.permissions().hasPermission(Permissions.COMMANDS_ADMIN))
                     .executes(context -> service.webInfo(context.getSource())))
+                .then(killAuraCommand())
                 .then(Commands.literal("events")
                     .executes(context -> chats.eventCommand(context.getSource(), "status", 0))
                     .then(Commands.literal("attack")
@@ -253,6 +264,15 @@ public final class KikoFabric implements DedicatedServerModInitializer {
         ));
     }
 
+    private LiteralArgumentBuilder<CommandSourceStack> killAuraCommand() {
+        var command = Commands.literal("killaura")
+            .requires(source -> source.permissions().hasPermission(Permissions.COMMANDS_ADMIN))
+            .executes(context -> chats.auraCommand(context.getSource(), "status"));
+        for (var preset : AuraRules.PRESETS)
+            command.then(Commands.literal(preset).executes(context -> chats.auraCommand(context.getSource(), preset)));
+        return command.then(Commands.literal("off").executes(context -> chats.auraCommand(context.getSource(), "off")));
+    }
+
     private int runAction(CommandSourceStack source, Action action) {
         return runAction(source, action, "", 0);
     }
@@ -330,6 +350,12 @@ public final class KikoFabric implements DedicatedServerModInitializer {
         }
         if (KikoElytra.active(actor) && KikoEntityLease.requiresBodyLease(name)) {
             return Map.of("error", "正在鞘翅飞行，请等待本次飞行结束。");
+        }
+        // 使用槽号的工具看到的物品应与背包查询一致，不能读写光环临时交换的格子。
+        if (actor != null && (KikoEntityLease.requiresBodyLease(name) || "handover_to_kiko".equals(name)
+            || "read_shulker_boxes".equals(name) || ("get_player_inventory".equals(name)
+                && actor.getGameProfile().name().equalsIgnoreCase(args.get("name").getAsString())))) {
+            actor.aura().restore();
         }
         return switch (name) {
             case "fake_player_spawn", "fake_player_despawn", "fake_player_action", "fake_player_move",

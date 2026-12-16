@@ -31,6 +31,10 @@
     get_kiko_status: "查看麦泽状态",
     send_public_chat: "在公屏发言",
     manage_event_subscriptions: "管理麦泽事件订阅",
+    get_aura_status: "查看杀戮光环",
+    set_aura_preset: "选择杀戮光环预设",
+    set_aura: "开启或调整杀戮光环",
+    stop_aura: "关闭杀戮光环",
     manage_special_slot: "管理装备栏与副手",
     consume_item: "进食或饮用",
     kiko_fly_to: "鞘翅飞行",
@@ -255,6 +259,14 @@
         summary = {status: "查询订阅", attack_on: "开启被攻击通知", attack_off: "关闭被攻击通知",
           hunger_any: "每次饥饿度下降都通知", hunger_off: "关闭饥饿通知",
           hunger_below: `饥饿度降到 ${obj.threshold} 以下时通知`}[obj.action] || obj.action;
+        break;
+      case "set_aura_preset":
+        summary = [({defense: "主动防御", retaliate: "主动反击"})[obj.preset] || obj.preset,
+          obj.duration_seconds ? `限时 ${obj.duration_seconds} 秒` : "持续开启"].join(" · ");
+        break;
+      case "set_aura":
+        summary = [obj.duration_seconds ? `限时 ${obj.duration_seconds} 秒` : "持续开启",
+          ...(obj.categories || []), ...(obj.types || [])].join(" · ");
         break;
       case "kiko_fly_to":
         summary = `落点 (${obj.x}, ${obj.y}, ${obj.z}) · ${obj.max_rockets ? "最多 " + obj.max_rockets + " 次烟花助推" : "无动力滑翔"}`;

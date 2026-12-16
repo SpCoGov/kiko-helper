@@ -68,6 +68,7 @@ public final class KikoJob<C> {
     public volatile Consumer<String> progressSink;
     public volatile KikoIntent control;
     CompletableFuture<Void> registration;
+    long auraRevision = -1; // 只由主线程更新，本任务最近一次可写的光环快照。
     public volatile long chatId;
     public volatile long turn;
     public volatile KikoAiConfig config;
@@ -400,7 +401,7 @@ public final class KikoJob<C> {
                     if (!singletons.containsKey(key)) orderedKeys.add(key);
                     singletons.put(key, (actorPrefix.isEmpty() ? "麦泽" : actorPrefix) + "步行至 " + pos);
                 }
-                case "manage_event_subscriptions" -> {
+                case "set_aura", "set_aura_preset", "stop_aura", "manage_event_subscriptions" -> {
                     if (out == null || arg == null || "status".equals(stringField(arg, "action"))) continue;
                     String summary = stringField(out, "summary");
                     if (!summary.isEmpty()) addEvent(orderedKeys, rawEvents, summary);

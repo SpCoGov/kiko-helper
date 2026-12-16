@@ -95,6 +95,11 @@ public final class KikoConfigChecks {
             KikoSettings.SPEC.correct(defaults);
             assert defaults.entrySet().stream().allMatch(entry -> entry.getComment() != null);
             assert KikoSettings.readValues(defaults).equals(new KikoSettings(false, null));
+            assert defaults.entrySet().stream().noneMatch(e -> e.getKey().startsWith("aura_"));
+            defaults.set("aura_enabled", true);
+            defaults.set("aura_types", List.of("minecraft:zombie"));
+            KikoSettings.SPEC.correct(defaults);
+            assert !defaults.contains("aura_enabled") && !defaults.contains("aura_types");
             assert KikoSettings.readValues(defaults).events().equals(new EventSubscriptions(true, "below", 15));
             assert KikoSettings.Web.DEFAULT.enabled() && KikoSettings.Web.DEFAULT.host().equals("0.0.0.0")
                 && KikoSettings.Web.DEFAULT.port() == 9910 && KikoSettings.Web.DEFAULT.adminToken().isEmpty();

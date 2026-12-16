@@ -200,6 +200,10 @@ public final class KikoBlockInteract {
         }
     }
 
+    static boolean active(KikoPlayer actor) {
+        return ACTIVE_SESSIONS.containsKey(actor);
+    }
+
     public static void cancel(KikoPlayer actor) {
         if (actor == null) return;
         var session = ACTIVE_SESSIONS.remove(actor);

@@ -156,6 +156,10 @@ public final class KikoVillagers {
         }
     }
 
+    static boolean active(KikoPlayer actor) {
+        return ACTIVE_SESSIONS.containsKey(actor);
+    }
+
     public static boolean cancel(KikoPlayer actor) {
         if (actor == null) return false;
         ActiveSession existing = ACTIVE_SESSIONS.remove(actor);

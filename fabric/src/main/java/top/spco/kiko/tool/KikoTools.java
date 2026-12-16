@@ -3,6 +3,7 @@ package top.spco.kiko.tool;
 import top.spco.kiko.ai.OpenAi;
 import top.spco.kiko.config.KikoAiConfig;
 import top.spco.kiko.session.KikoJob;
+import top.spco.kiko.world.AuraRules;
 import top.spco.kiko.world.KikoWarehouses;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -203,6 +204,7 @@ public final class KikoTools implements AutoCloseable {
             refreshToolsetLoader();
             return;
         }
+        registerAura(live);
         register("manage_event_subscriptions", "管理麦泽事件订阅",
             "查看或修改麦泽本体与服内玩家共享的持久订阅。status 查询，attack_on/attack_off 开关被攻击通知，"
                 + "hunger_any 每次 foodLevel 下降都通知，hunger_below 只在从阈值或以上降至低于阈值时通知，"
@@ -214,6 +216,39 @@ public final class KikoTools implements AutoCloseable {
             args -> live.run("manage_event_subscriptions", args));
         KikoWarehouseToolDefs.registerAdminTools(this, config, live, name, integer, aliasArray, regionArray);
         refreshToolsetLoader();
+    }
+
+    private void registerAura(LiveTool live) {
+        var duration = schema(Map.of("type", "integer", "minimum", 0, "maximum", Integer.MAX_VALUE,
+            "description", "正整数为持续秒数，到期自动关闭。0 明确表示持续开启，直至主动关闭或服务停止。"));
+        register("get_aura_status", "查看杀戮光环",
+            "查看本体共享的杀戮光环。unset 尚未决定，off 已关闭，continuous 持续开启，timed 限时开启。"
+                + "返回当前规则、已记录的攻击者数量、剩余秒数和 can_modify。修改前本轮必须先查询，其他对话占用时不可覆盖。",
+            Map.of(), args -> live.run("get_aura_status", args));
+        register("set_aura_preset", "选择杀戮光环预设",
+            "先查 get_aura_status。defense 主动防御周围怪物，排除已命名、乘客和未激怒的中立生物。"
+                + "retaliate 主动反击实际伤害过本体的生物，按 UUID 识别，死亡移除，可能包括允许 PvP 的玩家。"
+                + "两者只攻击 4.5 格内可见且可攻击的目标，有剑换剑，脱战切回。每次替换整套规则并重新计时。",
+            Map.of("duration_seconds", duration,
+                "preset", schema(Map.of("type", "string", "enum", AuraRules.PRESETS))),
+            args -> live.run("set_aura_preset", args));
+        register("set_aura", "开启或调整杀戮光环",
+            "先查 get_aura_status，再完整指定目标、排除条件、武器策略和持续时间。每次成功替换整套规则并重新计时。"
+                + "本体只攻击 4.5 格内可见且可攻击的目标，按主手冷却转身挥手。分类与类型取并集，至少选一项。"
+                + "玩家须显式指定 minecraft:player 并受 PvP 限制。限时期间只允许原对话调整。",
+            Map.of("duration_seconds", duration,
+                "categories", schema(Map.of("type", "array", "items", Map.of("type", "string", "enum", AuraRules.CATEGORIES),
+                    "description", "原版生物分类，monster 为怪物。只按类型选择时传空数组。")),
+                "types", schema(Map.of("type", "array", "items", Map.of("type", "string"),
+                    "description", "可直接攻击的生物 ID，可先用 list_nearby_entities 核实。只按分类选择时传空数组。")),
+                "exclude", schema(Map.of("type", "array", "items", Map.of("type", "string", "enum", AuraRules.EXCLUSIONS),
+                    "description", "named 已命名、armored 穿盔甲、neutral 未激怒的中立生物、passenger 乘客、baby 幼年。")),
+                "auto_weapon", schema(Map.of("type", "boolean", "description", "是否自动从背包或快捷栏选择近战武器。")),
+                "switch_back", schema(Map.of("type", "boolean", "description", "自动换武器后，脱战或关闭时是否切回原主手。"))),
+            args -> live.run("set_aura", args));
+        register("stop_aura", "关闭杀戮光环",
+            "本轮先查 get_aura_status。关闭本体光环，清除当前规则和计时。不能打断其他对话的限时光环。",
+            Map.of(), args -> live.run("stop_aura", args));
     }
 
     public static Connection openMemoryDatabase(Path memoryPath) throws SQLException {
@@ -242,6 +277,8 @@ public final class KikoTools implements AutoCloseable {
     /** 已注册和后续动态挂载的工具都受同一份限制，扩展工具目录也只列出可用工具。 */
     public synchronized void disableTools(Set<String> names) {
         if (!disabledTools.addAll(names)) return;
+        // 保留已有事件对开启光环的限制，不能改用预设绕过。
+        if (names.contains("set_aura")) disabledTools.add("set_aura_preset");
         tools.keySet().removeAll(disabledTools);
         refreshToolsetLoader();
     }

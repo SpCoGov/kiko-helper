@@ -15,6 +15,7 @@ import top.spco.kiko.tool.KikoTools;
 import top.spco.kiko.tool.McwWiki;
 import top.spco.kiko.tool.SkillCatalog;
 import top.spco.kiko.web.KikoWebServer;
+import top.spco.kiko.world.AuraRules;
 import top.spco.kiko.world.KikoNavigator;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -27,6 +28,7 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.Logger;
 import java.io.IOException;
@@ -38,7 +40,9 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -79,6 +83,7 @@ public final class KikoConversations {
     private final KikoPlayerHud hud = new KikoPlayerHud(configFile, skillService, wiki);
     private final KikoEntityLease entityLease = new KikoEntityLease();
     private final KikoWorldEvents events = new KikoWorldEvents();
+    private final KikoAuraControl aura = new KikoAuraControl(System::nanoTime);
     private KikoPlayer observedPlayer;
     private final KikoService service;
 
@@ -114,8 +119,10 @@ public final class KikoConversations {
         return running.get(owner);
     }
 
-    boolean removeRunningJob(String owner, KikoJob<CommandSourceStack> job) {
-        return running.remove(owner, job);
+    boolean removeRunningJob(String owner, KikoJob<CommandSourceStack> job, boolean completed) {
+        if (!running.remove(owner, job)) return false;
+        aura.finish(job, completed);
+        return true;
     }
 
     void markPlayerActive(String owner) {
@@ -164,6 +171,7 @@ public final class KikoConversations {
 
     public void cancelAll() {
         resetEvents();
+        aura.reset();
         for (String owner : List.copyOf(inboxes.keySet())) clearInbox(owner);
         for (String owner : List.copyOf(running.keySet())) disconnect(owner);
         entityLease.clearAll();
@@ -239,6 +247,7 @@ public final class KikoConversations {
         if (job != null) {
             job.discardPending();
             job.cancelled = true;
+            aura.finish(job, false);
             if (job.worker != null) job.worker.interrupt();
             entityLease.release(job);
             if (history != null) {
@@ -268,6 +277,7 @@ public final class KikoConversations {
     }
 
     public void tick(MinecraftServer server, boolean serviceEnabled) {
+        if (serviceEnabled) aura.tick(KikoPlayer.online(server));
         tickEvents(server, serviceEnabled);
         hud.tick(server, serviceEnabled, running, history);
     }
@@ -278,9 +288,15 @@ public final class KikoConversations {
         events.baseline(kiko.getFoodData().getFoodLevel());
         kiko.onAttack((attack, attacker) -> {
             if (!service.enabled()) return;
+            if (attacker instanceof LivingEntity living && living.isAlive() && !(living instanceof KikoPlayer))
+                aura.damagedBy(attack.attacker_uuid());
             events.configure(service.subscriptions());
             events.attacked(attack);
         });
+    }
+
+    public void forgetAttacker(UUID id) {
+        aura.forget(id);
     }
 
     void eventFailed(MinecraftServer server) {
@@ -354,6 +370,32 @@ public final class KikoConversations {
         } catch (IOException | IllegalArgumentException failure) {
             return Map.of("error", failure.getMessage());
         }
+    }
+
+    Object auraTool(KikoJob<CommandSourceStack> job, String name, JsonObject args) {
+        if (!service.enabled()) return Map.of("error", "麦泽服务已停用。");
+        var actor = KikoPlayer.online(job.source.getServer());
+        if (("set_aura".equals(name) || "set_aura_preset".equals(name))
+            && (actor == null || !actor.hasSession() || !actor.isAlive()))
+            return Map.of("error", "麦泽尚未就位。");
+        var previous = aura.current();
+        var result = aura.call(job, name, args);
+        if (actor != null && !Objects.equals(previous, aura.current())) actor.aura().restore();
+        return result;
+    }
+
+    public int auraCommand(CommandSourceStack source, String action) {
+        if (!"status".equals(action)) {
+            if (!"off".equals(action) && !service.enabled()) {
+                KikoMessages.send(source, KikoMessages.error("麦泽服务已停用。管理员可用 /kiko start 启用。"));
+                return 0;
+            }
+            aura.override("off".equals(action) ? null : AuraRules.preset(action));
+            var actor = KikoPlayer.online(source.getServer());
+            if (actor != null) actor.aura().restore();
+        }
+        KikoMessages.send(source, KikoMessages.info(aura.describe()));
+        return 1;
     }
 
     public int toggleSidebar(CommandSourceStack source, boolean serviceEnabled) {

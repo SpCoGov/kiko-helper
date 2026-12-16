@@ -80,6 +80,7 @@ final class KikoJobRunner {
                             return Map.of("skipped", "本次请求已提交过这条命令，或玩家刚刚更新了要求。");
                         }
                         Object response = switch (name) {
+                            case "get_aura_status", "set_aura", "set_aura_preset", "stop_aura" -> conv.auraTool(job, name, args);
                             case "manage_event_subscriptions" -> conv.eventTool(args);
                             case "send_public_chat" -> {
                                 String message = args.get("message").getAsString().strip();
@@ -254,7 +255,7 @@ final class KikoJobRunner {
                                               String answer, KikoHistory.Note finishedNote,
                                               KikoHistory.ContextStamp finishedStamp, KikoHistory.Counts finishedCounts,
                                               String finishedProblem, boolean completed, boolean persisted) {
-        if (!conv.removeRunningJob(owner, job)) {
+        if (!conv.removeRunningJob(owner, job, completed)) {
             conv.recordStats(owner, KikoConversations.ownerName(source), job, job.telemetry);
             return;
         }

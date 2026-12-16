@@ -185,12 +185,16 @@ web_admin_token = ""
 
 ## 游戏内命令
 
-公屏消息包含 `麦泽` 或 `Kiko`（不区分大小写）即可触发对话并在公屏收到回复；使用 `/kiko` 系列命令（含 `/kiko <内容>` 与 `/kiko enqueue <内容>`）交互时，所有结果与状态均通过带彩色排版与点击交互的**私有系统消息**仅向命令执行者展示（后台任务实时进度同步显示在快捷栏上方 ActionBar）。除服务启停、Web 登录码生成、`/kiko goto` 手动指派移动与 `/kiko warehouse show` 粒子展示仅限管理员外，其余命令（含 `/kiko warehouse` 列表、`/kiko spawnpoint` 与 `/kiko skill`）对所有玩家开放：
+公屏消息包含 `麦泽` 或 `Kiko`（不区分大小写）即可触发对话并在公屏收到回复。使用 `/kiko` 系列命令（含 `/kiko <内容>` 与 `/kiko enqueue <内容>`）交互时，所有结果与状态均通过带彩色排版与点击交互的**私有系统消息**仅向命令执行者展示（后台任务实时进度同步显示在快捷栏上方 ActionBar）。服务启停、Web 登录码生成、`/kiko killaura`、`/kiko goto` 手动指派移动与 `/kiko warehouse show` 粒子展示仅限管理员。其余命令（含 `/kiko warehouse` 列表、`/kiko spawnpoint` 与 `/kiko skill`）对所有玩家开放。
 
 | 命令 | 说明 |
 | :--- | :--- |
 | `/kiko start` / `/kiko stop` | 启用或停用麦泽服务（仅管理员）。停用后麦泽下线并中断正在执行的任务。 |
 | `/kiko web` | 查看 Web 管理面板地址并生成一次性登录码（仅管理员）。 |
+| `/kiko killaura` | 查看杀戮光环的运行状态、规则和剩余时间。此命令及其子命令仅限管理员。 |
+| `/kiko killaura defense` | 持续开启主动防御。 |
+| `/kiko killaura retaliate` | 持续开启主动反击。 |
+| `/kiko killaura off` | 强制关闭并解锁。 |
 | `/kiko goto <x y z> [range] [particles]` | 自动选择移动方式。水平距离达到 32 格且已穿可用鞘翅时优先飞行，起飞条件不满足时改为步行。到达半径为 0–16 格，默认 0。忙时排队，仅管理员可用。 |
 | `/kiko goto fly <x y z> [range] [max_rockets] [particles]` | 指定鞘翅飞行。起飞条件不足时报告原因。`/kiko goto fly 120 65 -30 0 2 true` 最多助推 2 次并显示路径，落地后步行到指定方块。`max_rockets` 为 0 时仅滑翔。 |
 | `/kiko goto walk <x y z> [range] [particles]` | 指定步行，不使用烟花。`/kiko goto walk 20 65 30 true` 使用默认到达半径并显示路径。 |
