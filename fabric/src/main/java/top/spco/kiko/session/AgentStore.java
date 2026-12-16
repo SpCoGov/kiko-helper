@@ -132,6 +132,8 @@ public final class AgentStore implements AutoCloseable {
     private final AgentMemories memories;
     /** 统一更新任务版本、执行权和状态的写入组件。 */
     private final AgentTaskTransitions states;
+    /** 检查依赖并向上汇总子任务进度的计划组件。 */
+    private final AgentPlans plans;
     /** 生成任务和问题快照的查询组件。 */
     private final AgentQueries queries;
 
@@ -159,6 +161,7 @@ public final class AgentStore implements AutoCloseable {
             reservations = new AgentReservations(db);
             memories = new AgentMemories(db);
             states = new AgentTaskTransitions(db, reservations);
+            plans = new AgentPlans(db, states);
             queries = new AgentQueries(db);
             db.transaction(() -> {
                 AgentSchema.migrate(db);
@@ -229,6 +232,94 @@ public final class AgentStore implements AutoCloseable {
      */
     public synchronized String recall(Actor actor, String prompt) throws SQLException {
         return memories.recall(actor, prompt);
+    }
+
+    /**
+     * 为已领取的步骤加载精简快照，隔离上一周期的历史确认。
+     *
+     * @param run 当前步骤的执行凭据
+     * @return 裁剪后的执行上下文，修改它不会写回数据库
+     * @throws AgentStore.Conflict 执行权已失效
+     * @throws SQLException 读写当前存档的数据库失败
+     */
+    synchronized JsonObject executionTask(Run run) throws SQLException {
+        check(run);
+        return queries.executionTask(run);
+    }
+
+    /**
+     * 领取前回收过期的执行权和预留，并推进已到期且仍有未完成分支的父任务。
+     *
+     * @throws SQLException 恢复执行权或推进定时计划失败
+     */
+    private void prepareQueue() throws SQLException {
+        db.transaction(() -> {
+            states.recover(false);
+            plans.startDue();
+            return null;
+        });
+    }
+
+    /**
+     * 读取后台等待原因，供状态面板展示。
+     *
+     * @return 验收、现场等待、计时、提问或空闲的中文提示
+     * @throws SQLException 查询队列状态失败
+     */
+    synchronized String waitingStatus() throws SQLException {
+        return AgentQueue.waitingStatus(db);
+    }
+
+    /**
+     * 刷新队列并查看候选任务。该列表尚未经过在线身份过滤，也不会持有执行权。
+     *
+     * @return 按优先级和上次执行时间排序的前 32 个候选项
+     * @throws SQLException 读写当前存档的数据库失败
+     */
+    synchronized JsonArray eligible() throws SQLException {
+        prepareQueue();
+        return AgentQueue.head(db);
+    }
+
+    /**
+     * 按当前可用身份选择一个候选任务。选择与领取之间可能有其他请求提交，必须再调用 {@link #claim}。
+     *
+     * @param audience 包含在线身份、忙碌任务和上次执行人的调度快照
+     * @return 含编号和版本的候选快照，无合适任务时为 {@code null}
+     * @throws SQLException 读写当前存档的数据库失败
+     */
+    synchronized JsonObject select(AgentQueue.Audience audience) throws SQLException {
+        prepareQueue();
+        return AgentQueue.select(db, audience);
+    }
+
+    /**
+     * 判断是否存在满足队列条件的任务，不检查委托人的在线状态。
+     *
+     * @return 有候选任务时为真
+     * @throws SQLException 读取队列失败
+     */
+    synchronized boolean pendingExecution() throws SQLException {
+        return AgentQueue.pending(db);
+    }
+
+    /**
+     * 按编号和版本原子领取任务，同时记录执行历史并刷新父计划。
+     *
+     * @param id 任务编号
+     * @param version 调用方读取的任务版本
+     * @return 本次执行凭据，版本不符或任务已不可领取时返回 {@code null}
+     * @throws SQLException 领取、记录历史或汇总计划失败
+     */
+    synchronized Run claim(long id, long version) throws SQLException {
+        return db.transaction(() -> {
+            String token = UUID.randomUUID().toString();
+            if (!states.claim(id, version, token)) return null;
+            String owner = db.taskOwner(id);
+            db.log(id, SELF, "claim", "领取执行步骤", AgentTaskState.RUNNING.code);
+            plans.settle(id);
+            return new Run(id, token, owner, version + 1);
+        });
     }
 
     /**
