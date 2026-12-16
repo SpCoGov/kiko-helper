@@ -6,7 +6,7 @@ loom {
     serverOnlyMinecraftJar()
 }
 
-version = '0.1.24'
+version = new groovy.json.JsonSlurper().parse(file('src/main/resources/fabric.mod.json'), 'UTF-8').version
 group = 'top.spco'
 def sqlite = 'org.xerial:sqlite-jdbc:3.54.1.0'
 def forgeConfigPort = 'fuzs.forgeconfigapiport:forgeconfigapiport-fabric:26.3.1'
@@ -34,19 +34,28 @@ dependencies {
     include(sqlite) { transitive = false }
     implementation forgeConfigPort
     include(forgeConfigPort) { transitive = false }
-}
-
-tasks.register('javaChecks', JavaExec) {
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.spco.kiko.KikoChecks'
-    enableAssertions = true
+    testImplementation platform('org.junit:junit-bom:5.12.2')
+    testImplementation 'org.junit.jupiter:junit-jupiter-api'
+    testRuntimeOnly 'org.junit.jupiter:junit-jupiter-engine'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
 tasks.named('test') {
-    dependsOn 'javaChecks'
-    enabled = false
+    useJUnitPlatform()
+    enableAssertions = true
+    maxHeapSize = '2G'
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+        exceptionFormat = 'full'
+    }
 }
+
+tasks.register('javaChecks') {
+    group = 'verification'
+    description = 'Compatibility entry point for the Kiko Java test suite'
+    dependsOn 'test'
+}
+
 
 tasks.withType(JavaCompile).configureEach {
     options.release = 25

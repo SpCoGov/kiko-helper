@@ -35,9 +35,9 @@ import java.io.IOException;
 import java.net.http.HttpRequest;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -67,43 +67,52 @@ public final class KikoChecks {
             List.of("test"), List.of(subagentModels), 1000, 5, 10, Map.of(), null, "", "", false, false);
     }
 
+    public record Suite(String name, Check check) {}
+
+    static List<Suite> suites(Path dir) {
+        Path memory = dir.resolve("memory.sqlite3");
+        Path quota = dir.resolve("quota.json");
+        var suites = new ArrayList<Suite>();
+        suites.add(new Suite("McwWikiChecks", () -> McwWikiChecks.check(dir, memory)));
+        suites.add(new Suite("KikoConfigChecks", () -> KikoConfigChecks.check(dir, memory, quota)));
+        suites.add(new Suite("KikoProvidersChecks", () -> KikoProvidersChecks.check(dir, memory)));
+        suites.add(new Suite("KikoAnthropicChecks", () -> KikoAnthropicChecks.check(dir, memory)));
+        suites.add(new Suite("KikoMessagingChecks", () -> KikoMessagingChecks.check(dir, memory)));
+        suites.add(new Suite("KikoBridgeChecks", () -> KikoBridgeChecks.check(dir, memory)));
+        suites.add(new Suite("KikoSessionChecks", () -> KikoSessionChecks.check(dir, memory)));
+        suites.add(new Suite("TimingChecks", () -> TimingChecks.check(dir, AI)));
+        suites.add(new Suite("HistoryWriteChecks", () -> HistoryWriteChecks.check(dir)));
+        suites.add(new Suite("KikoStreamAndSummaryChecks", () -> KikoStreamAndSummaryChecks.check(memory)));
+        suites.add(new Suite("KikoWorldScanChecks", () -> KikoWorldScanChecks.check(memory)));
+        suites.add(new Suite("KikoNavigatorChecks", () -> KikoNavigatorChecks.check(memory)));
+        suites.add(new Suite("KikoWarehousesChecks", () -> KikoWarehousesChecks.check(dir)));
+        suites.add(new Suite("KikoLogisticsChecks", () -> KikoLogisticsChecks.check()));
+        suites.add(new Suite("KikoDropAndInteractChecks", () -> KikoDropAndInteractChecks.check(memory, AI)));
+        suites.add(new Suite("KikoEntitiesChecks", () -> KikoEntitiesChecks.check(memory, AI)));
+        suites.add(new Suite("KikoBlockDataChecks", () -> KikoBlockDataChecks.check(memory, AI)));
+        suites.add(new Suite("KikoRecipesChecks", () -> KikoRecipesChecks.check(memory, AI)));
+        suites.add(new Suite("WorkerDropsChecks", () -> WorkerDropsChecks.check(dir)));
+        suites.add(new Suite("KikoAgentChecks", () -> KikoAgentChecks.check(dir, memory)));
+        suites.add(new Suite("KikoVillagersChecks", () -> KikoVillagersChecks.check(memory, AI)));
+        suites.add(new Suite("KikoSeedSearchChecks", () -> KikoSeedSearchChecks.check(memory, AI)));
+        suites.add(new Suite("KikoWebAdminChecks", () -> KikoWebAdminChecks.check(dir)));
+        suites.add(new Suite("KikoRegressionsChecks", () -> KikoRegressionsChecks.check(dir, memory)));
+        return suites;
+    }
+
     public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
-        Path dir = Files.createTempDirectory("kiko-java-checks-");
-        Path memory = dir.resolve("memory.sqlite3");
-        Path quota = dir.resolve("quota.json");
-        try {
-            McwWikiChecks.check(dir, memory);
-            KikoConfigChecks.check(dir, memory, quota);
-            KikoProvidersChecks.check(dir, memory);
-            KikoAnthropicChecks.check(dir, memory);
-            KikoMessagingChecks.check(dir, memory);
-            KikoBridgeChecks.check(dir, memory);
-            KikoSessionChecks.check(dir, memory);
-            TimingChecks.check(dir, AI);
-            HistoryWriteChecks.check(dir);
-            KikoStreamAndSummaryChecks.check(memory);
-            KikoWorldScanChecks.check(memory);
-            KikoNavigatorChecks.check(memory);
-            KikoWarehousesChecks.check(dir);
-            KikoLogisticsChecks.check();
-            KikoDropAndInteractChecks.check(memory, AI);
-            KikoEntitiesChecks.check(memory, AI);
-            KikoBlockDataChecks.check(memory, AI);
-            KikoRecipesChecks.check(memory, AI);
-            WorkerDropsChecks.check(dir);
-            KikoAgentChecks.check(dir, memory);
-            KikoVillagersChecks.check(memory, AI);
-            KikoSeedSearchChecks.check(memory, AI);
-            KikoWebAdminChecks.check(dir);
-            KikoRegressionsChecks.check(dir, memory);
-            System.out.println("Kiko Java checks passed: TOML migration, profiles, conversations, sidebar, steering, Skills, research, world queries, usage and admin web panel.");
-        } finally {
-            for (Path path : new Path[]{quota, memory, dir}) {
-                Files.deleteIfExists(path);
+        try (var workspace = new TestWorkspace("java-checks")) {
+            for (var suite : suites(workspace.root())) {
+                suite.check().run();
+                System.out.println("PASS · " + suite.name());
             }
+        } finally {
+            // Minecraft 的非守护 IO 线程默认还会存活一分钟。这里只结束测试 JVM 自己的线程池。
+            net.minecraft.util.Util.shutdownExecutors();
         }
+        System.out.println("Kiko Java checks passed: TOML migration, profiles, conversations, sidebar, steering, Skills, research, world queries, usage and admin web panel.");
     }
 
     /**
