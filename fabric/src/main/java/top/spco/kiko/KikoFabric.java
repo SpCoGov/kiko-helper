@@ -75,6 +75,7 @@ public final class KikoFabric implements DedicatedServerModInitializer {
         chats.prepareConfig();
         service.prepareConfig("kiko_helper");
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+            chats.openAgent(server);
             service.open(server, chats);
             KikoExternalBridge.attach(server, chats);
         });

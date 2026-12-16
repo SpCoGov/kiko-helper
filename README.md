@@ -234,7 +234,7 @@ web_admin_token = ""
 | `/kiko history [关键词]` | 按关键词检索个人历史对话。 |
 | `/kiko transcript [页码]` | 分页查看当前对话的完整消息记录。 |
 | `/kiko delete <编号>` | 删除个人指定的历史对话。 |
-| `/kiko compact` / `/kiko context` | 手动将已完成轮次归纳进摘要 / 查看当前对话的 Token 占用明细。 |
+| `/kiko compact` / `/kiko context` | 手动将已完成轮次归纳进摘要 / 查看基础上下文的 Token 数。统计命令和侧栏均计入可用的任务、记忆、提问和分身工具定义，不含下一条消息、实时任务及记忆召回内容。 |
 | `/kiko scoreboard [gold\|blue\|pink\|green\|on\|off]` | 切换个人右侧麦泽状态侧栏的显示状态，或选择配色（金色 / 蓝色 / 粉色 / 绿色，随玩家数据持久化）。 |
 | `/kiko skill list\|reload\|enable\|disable\|delete` | 查看、热重载、启用、停用或删除 `config/kiko/skills/` 下的技能。 |
 | `/kiko skill scope <技能名> [玩家名\|UUID\|@s\|all]` | 查看或设置技能仅在指定用户的对话中生效（填 `@s` 设为仅自己，填 `all` 恢复对所有用户生效）。 |

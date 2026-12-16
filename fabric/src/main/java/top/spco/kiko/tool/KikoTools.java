@@ -146,6 +146,7 @@ public final class KikoTools implements AutoCloseable {
 
     private final Connection database;
     private final Map<String, Registered> tools = new LinkedHashMap<>();
+    private boolean agentAttached;
     private final Set<String> disabledTools = new HashSet<>();
     private final Set<Toolset> unlockedToolsets = EnumSet.noneOf(Toolset.class);
 
@@ -285,6 +286,19 @@ public final class KikoTools implements AutoCloseable {
 
     public synchronized boolean isDisabled(String name) {
         return disabledTools.contains(name);
+    }
+
+    synchronized void registerAgent(String id, String activity, String hint,
+                                    Map<String, JsonObject> fields, ToolAction action) {
+        agentAttached = true;
+        register(id, activity, hint, fields, action);
+    }
+
+    /** 统计命令与侧栏共用真实定义，避免调用任务库或替换已注册的执行回调。 */
+    public synchronized void includePreviewTools(boolean agentAvailable, int maxWorkers) {
+        LiveTool preview = (name, args) -> error("仅供上下文统计。");
+        if (agentAvailable && !agentAttached) AgentToolDefs.attach(this, preview, false);
+        if (maxWorkers > 0 && !tools.containsKey("dispatch_workers")) enableWorkers(maxWorkers, preview);
     }
 
     public static KikoTools forWorker(Path memoryPath, KikoAiConfig config, LiveTool live,
@@ -467,6 +481,7 @@ public final class KikoTools implements AutoCloseable {
             return error("工具参数不是有效的 JSON 对象。");
         }
         KikoWorldToolDefs.schematicDefaults(name, input);
+        AgentToolDefs.defaults(name,input);
         if (!input.keySet().equals(tool.fields().keySet()) || !tool.fields().entrySet().stream()
             .allMatch(entry -> valid(input.get(entry.getKey()), entry.getValue()))) {
             return error("工具参数不符合定义。");

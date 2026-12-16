@@ -71,7 +71,8 @@ final class KikoJobRunner {
                     queued.close();
                     var execution = job.telemetry.beginStep("服务器同步处理", name + " · 主线程查询或启动世界动作");
                     try {
-                        if (conv.runningJob(owner) != job) {
+                        if (conv.runningJob(owner) != job || (job.continuation!=null &&
+                                (conv.agent()==null || !conv.agent().store().valid(job.continuation)))) {
                             execution.finish("cancelled");
                             return Map.of("error", "任务已取消。");
                         }
@@ -87,12 +88,15 @@ final class KikoJobRunner {
                                 conv.sayPublic(server, message);
                                 yield Map.of("status", "queued", "message", message);
                             }
-                            default -> KikoFabric.worldTool(source, name, args);
+                            default -> AgentRuntime.world(source, top.spco.kiko.KikoPlayer.online(server), name, args);
                         };
                         execution.finish(response instanceof CompletableFuture<?>
                             ? "completed"
                             : KikoTelemetry.classifyToolResult(response));
                         return response;
+                    } catch (SQLException failure) {
+                        execution.failed(failure);
+                        throw new java.util.concurrent.CompletionException(failure);
                     } catch (Exception failure) {
                         execution.failed(failure);
                         throw failure;
@@ -142,6 +146,7 @@ final class KikoJobRunner {
                     : externalCaller != null
                     ? KikoTools.forExternalCaller(memory, config, live, jobCatalogRef.get())
                     : new KikoTools(memory, config, live, true, jobCatalogRef.get())) {
+                    if (!inspect && conv.agent() != null) conv.agent().attach(tools, job, owner, callerName);
                     tools.enableChatReading((ignored, args) -> reader.readChat(
                         args.get("player").getAsString(), args.get("chat_id").getAsLong(), args.get("page").getAsInt()));
                     if (config.mcwWiki() && conv.wiki() != null) tools.enableWiki(conv.wiki().withProxy(config.proxy()));
@@ -164,7 +169,7 @@ final class KikoJobRunner {
                         inspectedCounts = counts;
                         inspectedStamp = chat == null ? KikoHistory.ContextStamp.NEW_CHAT : reader.contextStamp(chat.id());
                         var input = chat == null ? new JsonArray() : reader.preview(chat.id(), config.historyTurns());
-                        var body = KikoConversations.baselineRequest(model, config, tools, input);
+                        var body = KikoConversations.baselineRequest(model, config, tools, input, conv.agent() != null);
                         String problem = "";
                         try {
                             config.requireCredentials();
@@ -259,6 +264,7 @@ final class KikoJobRunner {
             conv.recordStats(owner, KikoConversations.ownerName(source), job, job.telemetry);
             return;
         }
+        if(conv.agent()!=null)conv.agent().endChat(job,completed && persisted,answer);
         try {
             conv.invalidateSidebarHistory(owner);
             if (job.kind == KikoJob.Kind.WORLD_EVENT && job.control == null) {
@@ -283,7 +289,7 @@ final class KikoJobRunner {
                 conv.refreshOwnerSidebarNow(server, owner);
                 return;
             }
-            if (job.turn != 0 && hasAutoIdleSession) conv.markPlayerActive(owner);
+            if (job.turn != 0 && hasAutoIdleSession && job.continuation==null) conv.markPlayerActive(owner);
             if (job.chatId != 0 && !inspect) {
                 conv.hud().recordLastTask(owner, job.chatId, job.elapsedSeconds());
             }
@@ -293,7 +299,15 @@ final class KikoJobRunner {
                     activeCat == null ? Map.of() : activeCat.entries, job.inputTokens);
             }
             if (completed) {
-                if (question && job.publicReply) {
+                if(job.suspended!=null){
+                    AgentInteractions.notify(source,job.suspended);
+                    if(source.getPlayer()!=null)conv.hud().status(source,null,
+                        switch(AgentTaskState.of(job.suspended)){
+                            case WAITING_USER -> "等待你的回答。";
+                            case WAITING_CONDITION -> "等待现场条件满足。";
+                            default -> "已设置唤醒时间。";
+                        },ChatFormatting.AQUA);
+                }else if (question && job.publicReply) {
                     conv.sayPublic(server, answer);
                     conv.hud().status(source, null,
                         job.searched ? "联网搜索完成，答复已发到公屏。" : "处理完成，答复已发到公屏。", ChatFormatting.GREEN);
@@ -313,7 +327,7 @@ final class KikoJobRunner {
                     KikoMessages.send(source, KikoMessages.contextPanel(
                         chat == null ? 0L : chat.id(), job.model, config,
                         finishedCounts == null ? new KikoHistory.Counts(0, 0) : finishedCounts,
-                        "当前上下文占用", job.inputTokens, finishedProblem));
+                        "基础上下文（不含下一条消息与动态召回）", job.inputTokens, finishedProblem));
                 }
             } else {
                 KikoMessages.send(source, KikoMessages.error(job.formatInterruptedAnswer(answer)));

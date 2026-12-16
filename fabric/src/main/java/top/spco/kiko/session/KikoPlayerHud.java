@@ -87,7 +87,11 @@ final class KikoPlayerHud {
     private long cachedConfigSize = -1L;
     private CompletableFuture<FilteredText> filteredReply;
 
-    KikoPlayerHud(Path configFile, KikoSkillService skillService, McwWiki wiki) {
+    private final java.util.function.BooleanSupplier agentAvailable;
+
+    KikoPlayerHud(Path configFile, KikoSkillService skillService, McwWiki wiki,
+                  java.util.function.BooleanSupplier agentAvailable) {
+        this.agentAvailable = agentAvailable;
         this.configFile = configFile;
         this.skillService = skillService;
         this.wiki = wiki;
@@ -418,7 +422,7 @@ final class KikoPlayerHud {
                             input = reader.preview(chatId, cfg.historyTurns());
                         }
                     }
-                    var body = KikoConversations.baselineRequest(model, cfg, tools, input);
+                    var body = KikoConversations.baselineRequest(model, cfg, tools, input, agentAvailable.getAsBoolean());
                     computed = compression.tokens(body);
                 }
             } catch (InterruptedException interrupted) {

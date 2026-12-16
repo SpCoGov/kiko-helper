@@ -397,7 +397,7 @@ public final class KikoWorkers {
                                 if (actor.isRemoved() || actor.isDeadOrDying()) {
                                     return Map.of("error", "工作分身 " + spec.workerName() + " 已离线或死亡。");
                                 }
-                                return KikoFabric.worldTool(source, actor, toolName, toolArgs);
+                                return top.spco.kiko.session.AgentRuntime.world(source, actor, toolName, toolArgs);
                             });
                             return workerJob.awaitWorldTool(toolName, call, subTelemetry != null ? subTelemetry : workerJob.telemetry);
                         };

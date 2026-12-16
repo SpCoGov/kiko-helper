@@ -76,6 +76,17 @@ final class KikoCommandRouter {
                 return 0;
             }
             if (action == Action.CANCEL) {
+                if(job!=null && job.continuation!=null && conv.agent()!=null){
+                    var run=job.continuation;
+                    var args=new com.google.gson.JsonObject();
+                    args.addProperty("id",run.task());args.addProperty("version",run.version());
+                    try{
+                        conv.agent().store().call(new AgentStore.Actor(owner,KikoConversations.ownerName(source),
+                            job.chatId,job.turn,false),"cancel",args);
+                    }catch(AgentStore.Conflict changed){
+                        KikoMessages.send(source,KikoMessages.warn("任务状态已更新，请用 /kiko task show "+run.task()+" 查看。"));
+                    }
+                }
                 conv.disconnect(owner);
                 conv.refreshOwnerSidebarNow(source.getServer(), owner);
                 KikoMessages.send(source, job == null

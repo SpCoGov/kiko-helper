@@ -70,6 +70,11 @@ public final class KikoJob<C> {
     CompletableFuture<Void> registration;
     long auraRevision = -1; // 只由主线程更新，本任务最近一次可写的光环快照。
     public volatile long chatId;
+    public String agentContext = "";
+    public volatile boolean checkpointed;
+    public volatile AgentStore.Run continuation;
+    public volatile com.google.gson.JsonObject suspended;
+    public volatile String suspensionMessage="";
     public volatile long turn;
     public volatile KikoAiConfig config;
     public volatile String model;

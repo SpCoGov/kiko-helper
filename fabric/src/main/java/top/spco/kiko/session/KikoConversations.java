@@ -80,10 +80,18 @@ public final class KikoConversations {
     private final Path configFile = FabricLoader.getInstance().getConfigDir().resolve(KikoAiConfig.PATH);
     private final McwWiki wiki = new McwWiki();
     private final KikoSkillService skillService = new KikoSkillService(configFile.resolveSibling("skills"));
-    private final KikoPlayerHud hud = new KikoPlayerHud(configFile, skillService, wiki);
+    private final KikoPlayerHud hud = new KikoPlayerHud(configFile, skillService, wiki, () -> agent() != null);
     private final KikoEntityLease entityLease = new KikoEntityLease();
     private final KikoWorldEvents events = new KikoWorldEvents();
     private final KikoAuraControl aura = new KikoAuraControl(System::nanoTime);
+    private volatile AgentRuntime agent;
+
+    public void openAgent(MinecraftServer server) {
+        try { agent = new AgentRuntime(this, server); }
+        catch (SQLException failed) { LOG.error("无法打开存档任务与记忆数据库", failed); }
+    }
+
+    public AgentRuntime agent() { return agent; }
     private KikoPlayer observedPlayer;
     private final KikoService service;
 
@@ -170,6 +178,7 @@ public final class KikoConversations {
     }
 
     public void cancelAll() {
+        if (agent != null) agent.stop();
         resetEvents();
         aura.reset();
         for (String owner : List.copyOf(inboxes.keySet())) clearInbox(owner);
@@ -180,6 +189,7 @@ public final class KikoConversations {
 
     public void close() {
         cancelAll();
+        if (agent != null) { agent.close(); agent = null; }
         hud.closeAll();
         if (history != null) {
             try {
@@ -247,6 +257,7 @@ public final class KikoConversations {
         if (job != null) {
             job.discardPending();
             job.cancelled = true;
+            if(agent!=null)agent.endChat(job,false,"续接执行被中断，请核实最后一步后再继续。");
             aura.finish(job, false);
             if (job.worker != null) job.worker.interrupt();
             entityLease.release(job);
@@ -283,6 +294,7 @@ public final class KikoConversations {
     public void tick(MinecraftServer server, boolean serviceEnabled) {
         if (serviceEnabled) aura.tick(KikoPlayer.online(server));
         tickEvents(server, serviceEnabled);
+        if (agent != null) agent.tick(server, serviceEnabled, running.containsKey(KikoWorldEvents.OWNER));
         hud.tick(server, serviceEnabled, running, history);
     }
 
@@ -491,6 +503,12 @@ public final class KikoConversations {
     }
 
     public static JsonObject baselineRequest(String model, KikoAiConfig config, KikoTools tools, JsonArray input) {
+        return baselineRequest(model, config, tools, input, true);
+    }
+
+    static JsonObject baselineRequest(String model, KikoAiConfig config, KikoTools tools, JsonArray input,
+                                      boolean agentAvailable) {
+        tools.includePreviewTools(agentAvailable, config.maxWorkers());
         var dummyJob = new KikoJob<>("baseline", "", null, KikoJob.Kind.QUESTION);
         dummyJob.config = config;
         dummyJob.model = model;
@@ -631,6 +649,9 @@ public final class KikoConversations {
             if (question || event) config.requireCredentials();
             if (event) {
                 chat = null;
+            } else if(job.continuation!=null) {
+                if(!history.ownsChat(owner,job.chatId))throw new IOException("原对话已删除。");
+                chat=new KikoHistory.Chat(job.chatId);
             } else if (question || inspect) {
                 chat = !hasAutoIdleSession ? history.findActive(owner)
                     : history.inputChat(owner, config.conversationIdleMinutes(), job.receivedAt);
@@ -689,7 +710,9 @@ public final class KikoConversations {
         if (event) return 1;
         if (source.getPlayer() != null) hud.status(source, job, "已接到任务。");
         if (externalCaller == null) {
-            if (question && !job.publicReply) {
+            if(job.continuation!=null){
+                KikoMessages.send(source,KikoMessages.info("正在继续对话 #"+job.chatId+" · 任务 #"+job.continuation.task()));
+            }else if (question && !job.publicReply) {
                 KikoMessages.send(source, KikoMessages.taskAccepted(job.prompt));
             } else if (compact) {
                 KikoMessages.send(source, KikoMessages.info("正在归纳压缩当前对话摘要…"));
@@ -703,12 +726,17 @@ public final class KikoConversations {
         if (job.registration != null) return job.registration;
         boolean event = job.kind == KikoJob.Kind.WORLD_EVENT;
         String name = event ? "世界事件" : ownerName(job.source);
-        boolean autoIdle = !event && (job.source.getPlayer() != null || KikoExternalBridge.lookup(job.source) != null);
+        boolean autoIdle = !event && job.continuation==null && (job.source.getPlayer() != null || KikoExternalBridge.lookup(job.source) != null);
         boolean startNew = autoIdle && !history.hasRecentActivity(owner, job.config.conversationIdleMinutes(), job.receivedAt);
         if (autoIdle) history.playerActive(owner, job.receivedAt);
         hud.invalidateSidebarHistory(owner);
         job.registration = writeHistory(historyPath(job.source.getServer()), db -> {
             if (job.cancelled && !event) throw new CancellationException();
+            if(job.continuation!=null){
+                if(!db.ownsChat(owner,job.chatId))throw new SQLException("原对话已删除，禁止转入其他对话。");
+                job.turn=db.begin(job.chatId,job.prompt);
+                return;
+            }
             if (startNew) db.select(owner, name, 0);
             var active = db.active(owner, name);
             long turn = db.begin(active.id(), job.prompt);
