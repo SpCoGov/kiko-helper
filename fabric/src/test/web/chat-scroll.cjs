@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { chromium } = require('playwright');
+const { launchBrowser } = require('./browser.cjs');
 
 // 在具备 Node.js 与 Playwright 的环境下运行；优先使用本地安装的 Edge，缺失时自动回退至 Chrome 或内置 Chromium。
 const web = path.resolve(__dirname, '../../main/resources/web');
@@ -15,24 +15,6 @@ const appScript = rawAppScript.replace(
   '  window.checkChat = { state: KikoAdmin.state, renderChatDetail: KikoAdmin.renderChatDetail, loadChatDetail: KikoAdmin.loadChatDetail, loadOlderChatTurns: KikoAdmin.loadOlderChatTurns }; bindEvents();'
 );
 assert.notEqual(appScript, rawAppScript, 'app.js 应包含启动入口 init() 以便替换为测试挂钩');
-
-/**
- * 依次尝试本地 Edge、Chrome 与 Playwright 默认 Chromium 启动无头浏览器。
- */
-async function launchBrowser() {
-  for (const options of [
-    { channel: 'msedge', headless: true },
-    { channel: 'chrome', headless: true },
-    { headless: true }
-  ]) {
-    try {
-      return await chromium.launch(options);
-    } catch (_) {
-      // 当前浏览器通道不可用时继续尝试回退通道
-    }
-  }
-  throw new Error('未找到可用的 Edge、Chrome 或 Chromium 无头浏览器');
-}
 
 (async () => {
   const browser = await launchBrowser();

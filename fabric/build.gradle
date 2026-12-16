@@ -56,6 +56,27 @@ tasks.register('javaChecks') {
     dependsOn 'test'
 }
 
+// 浏览器测试使用独立临时存档，不要求普通构建环境安装 Node 和浏览器。
+tasks.register('webChecks') {
+    group = 'verification'
+    description = 'Run chat and task panel regressions with Node and Playwright'
+}
+['chat-scroll', 'agent-panel'].each { suite ->
+    def run = tasks.register(suite + 'Check', Exec) {
+        dependsOn testClasses
+        commandLine 'node', "src/test/web/${suite}.cjs"
+        doFirst {
+            environment 'KIKO_TEST_JAVA', new File(System.getProperty('java.home'), 'bin/java').absolutePath
+            environment 'KIKO_TEST_CP', sourceSets.test.runtimeClasspath.asPath
+        }
+    }
+    tasks.named('webChecks') { dependsOn run }
+}
+if (providers.gradleProperty('webChecks').isPresent()) {
+    tasks.named('check') { dependsOn 'webChecks' }
+}
+
+apply from: 'gradle/agent-gametest.gradle'
 
 tasks.withType(JavaCompile).configureEach {
     options.release = 25

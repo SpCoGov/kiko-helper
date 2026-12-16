@@ -1,0 +1,58 @@
+// 独立测试模组。用发布 JAR 在全新的临时世界执行，避免测试入口混进正式模组。
+sourceSets {
+    gametest {
+        compileClasspath = sourceSets.main.output + sourceSets.main.compileClasspath
+    }
+}
+
+def fixture = tasks.register('agentTestJar', Jar) {
+    archiveClassifier = 'gametest'
+    destinationDirectory = layout.buildDirectory.dir('gametest')
+    from sourceSets.gametest.output
+}
+def modJar = tasks.named('jar', Jar)
+def serverDependencies = configurations.runtimeClasspath
+def gameMods = (configurations.compileClasspath + serverDependencies).filter { f ->
+    f.name ==~ /(?:carpet-|syncmatica-|forgeconfigapiport-fabric-|fabric-api-\d|fabric-gametest-api-v1-).*\.jar/
+}
+
+tasks.register('agentGameTest', JavaExec) {
+    group = 'verification'
+    description = 'Verify reservations and conversation handoff in an isolated Fabric GameTest world'
+    dependsOn modJar, fixture
+    mainClass = 'net.fabricmc.loader.impl.launch.knot.KnotServer'
+    // Fabric Loader 自行加载模组和嵌套依赖，避免把 Fabric API 的子模块重复加到 classpath。
+    classpath = serverDependencies.filter { f ->
+        (!f.name.startsWith('fabric-') || f.name.startsWith('fabric-loader-')) &&
+            !f.name.startsWith('forgeconfigapiport-fabric-')
+    }
+    maxHeapSize = '2G'
+    jvmArgs '-XX:ActiveProcessorCount=4', '-Dfile.encoding=UTF-8'
+    args 'nogui'
+    systemProperty 'fabric-api.gametest', 'true'
+    systemProperty 'fabric-api.gametest.report-file', 'reports/agent.xml'
+    doFirst {
+        def root = layout.buildDirectory.dir('gametest').get().asFile
+        def sandbox = java.nio.file.Files.createTempDirectory(root.toPath(), 'server-').toFile()
+        workingDir sandbox
+        systemProperty 'kiko.test.dir', sandbox.canonicalPath
+        systemProperty 'fabric.addMods', files(gameMods, modJar, fixture).asPath
+        environment 'KIKO_MEMORY_DB', new File(sandbox, 'memory.sqlite3').absolutePath
+        new File(sandbox, 'reports').mkdirs()
+        new File(sandbox, 'config/kiko').mkdirs()
+        new File(sandbox, 'config/kiko/service.toml').text =
+            'enabled = true\nweb_enabled = false\nevent_attack = false\nevent_hunger = "off"\n'
+        new File(sandbox, 'server.properties').text = 'server-ip=127.0.0.1\nserver-port=0\n'
+        logger.lifecycle("Fabric GameTest world: $sandbox")
+    }
+    doLast {
+        // Minecraft 自带一个永远成功的测试，不能仅依据退出码判断是否加载了 Kiko 用例。
+        def report = new File(workingDir, 'reports/agent.xml')
+        if (!report.isFile() || !report.getText('UTF-8').contains('name="kiko_agent_test:agent_game_test_regression"')) {
+            throw new GradleException("Kiko regression missing from $report")
+        }
+    }
+}
+if (providers.gradleProperty('gameTests').isPresent()) {
+    tasks.named('check') { dependsOn 'agentGameTest' }
+}
