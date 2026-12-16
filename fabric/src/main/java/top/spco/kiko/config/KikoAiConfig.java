@@ -134,12 +134,16 @@ public record KikoAiConfig(
         int start = original.startsWith("\uFEFF") ? 1 : 0;
         String updated = original.substring(0, start) + "# " + PROVIDER_COMMENT + eol
             + "provider = \"" + DEFAULT_PROVIDER + "\"" + eol + original.substring(start);
+        replaceFile(target, original, updated);
+    }
+
+    static void replaceFile(Path target, String original, String updated) throws IOException {
         Path temporary = Files.createTempFile(target.getParent(), ".kiko-", ".tmp");
         try {
             Files.copy(target, temporary, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
             Files.writeString(temporary, updated);
             if (!Files.readString(target).equals(original)) {
-                throw new IOException("升级期间 ai.toml 已改变，请重试。");
+                throw new IOException("ai.toml 已被其他操作修改，请重新读取后再保存。");
             }
             try {
                 Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
@@ -156,10 +160,15 @@ public record KikoAiConfig(
      */
     public static KikoAiConfig load(Path file) throws IOException {
         createIfMissing(file);
-        CommentedConfig root = KikoToml.read(file);
+        return readValues(KikoToml.read(file));
+    }
 
+    static KikoAiConfig readValues(UnmodifiableConfig root) throws IOException {
+        return readValues(root, resolveActiveProfileName(root));
+    }
+
+    static KikoAiConfig readValues(UnmodifiableConfig root, String activeProfile) throws IOException {
         List<String> availableProfiles = discoverProfileNames(root);
-        String activeProfile = resolveActiveProfileName(root);
 
         UnmodifiableConfig group = null;
         String groupPrefix = "";
@@ -397,7 +406,7 @@ public record KikoAiConfig(
         return new IOException("无法迁移 config/kiko/ai.properties，请检查 " + name + "。");
     }
 
-    private static List<String> discoverProfileNames(UnmodifiableConfig root) {
+    static List<String> discoverProfileNames(UnmodifiableConfig root) {
         var names = new LinkedHashSet<String>();
         for (var entry : root.entrySet()) {
             String key = entry.getKey();
@@ -444,7 +453,7 @@ public record KikoAiConfig(
         return chosen;
     }
 
-    private static UnmodifiableConfig findProfileTable(UnmodifiableConfig root, String profileName) {
+    static UnmodifiableConfig findProfileTable(UnmodifiableConfig root, String profileName) {
         Object direct = root.get(List.of(profileName));
         if (direct instanceof UnmodifiableConfig table && !RESERVED_TABLES.contains(profileName)) {
             return table;

@@ -3,6 +3,8 @@ package top.spco.kiko.web;
 import top.spco.kiko.ai.KikoModelPrices;
 import top.spco.kiko.ai.OpenAi;
 import top.spco.kiko.config.KikoAiConfig;
+import top.spco.kiko.config.KikoConfigEditor;
+import top.spco.kiko.config.KikoSettings;
 import top.spco.kiko.config.KikoStorage;
 import top.spco.kiko.config.KikoTelemetry;
 import top.spco.kiko.session.KikoHistory;
@@ -58,6 +60,9 @@ public final class KikoWebServer implements AutoCloseable {
     public interface Backend {
         String adminToken();
         Path configFile();
+        default KikoSettings serviceSettings() { return null; }
+        default String saveServiceSettings(KikoSettings expected, KikoSettings next) { return "尚未加载服务配置。"; }
+        default void aiConfigChanged() {}
         KikoStorage.Paths storagePaths();
         LiveSnapshot liveSnapshot();
         boolean cancelJob(String owner);
@@ -133,8 +138,17 @@ public final class KikoWebServer implements AutoCloseable {
 
     @Override
     public void close() {
+        close(0);
+    }
+
+    /** 切换监听地址时等待当前保存响应发送完成，避免阻塞游戏主线程。 */
+    public void retire() {
+        close(3);
+    }
+
+    private void close(int seconds) {
         auth.clearAll();
-        server.stop(0);
+        server.stop(seconds);
         executor.shutdownNow();
         try {
             executor.awaitTermination(2, TimeUnit.SECONDS);
@@ -239,6 +253,7 @@ public final class KikoWebServer implements AutoCloseable {
 
         Map<String, String> params = parseQuery(exchange.getRequestURI().getRawQuery());
         switch (path) {
+            case "/api/config/ai", "/api/config/service" -> handleConfig(exchange, method, path.endsWith("/ai"));
             case "/api/dashboard" -> {
                 if (!"GET".equals(method)) { sendJson(exchange, 405, errorJson("不支持的请求方法。")); return; }
                 sendJson(exchange, 200, dashboardView.buildDashboard(params, now));
@@ -320,6 +335,63 @@ public final class KikoWebServer implements AutoCloseable {
         }
     }
 
+    private void handleConfig(HttpExchange exchange, String method, boolean ai) throws IOException {
+        if (!"GET".equals(method) && !"POST".equals(method)) {
+            sendJson(exchange, 405, errorJson("不支持的请求方法。"));
+            return;
+        }
+        boolean write = "POST".equals(method);
+        var body = write ? readJsonBody(exchange) : null;
+        if (write && body == null) return;
+        JsonObject result;
+        try {
+            if (ai) {
+                Path file = backend.configFile();
+                if (file == null) throw new IOException("模型配置尚未就绪。");
+                result = write ? KikoConfigEditor.saveAi(file, body) : KikoConfigEditor.readAi(file);
+                if (write) backend.aiConfigChanged();
+            } else {
+                var before = backend.serviceSettings();
+                if (before == null) throw new IOException("服务配置尚未就绪。");
+                var next = write ? KikoConfigEditor.editService(before, body) : before;
+                result = KikoConfigEditor.service(next);
+                if (!next.equals(before)) {
+                    var old = before.web();
+                    var web = next.web();
+                    boolean rebind = web.enabled() && (!old.enabled() || old.port() != web.port() || !old.host().equals(web.host()));
+                    if (rebind) checkListener(web, old);
+                    String error = backend.saveServiceSettings(before, next);
+                    if (error != null) throw new IOException(error);
+                    boolean reauth = rebind || !web.enabled() || !web.adminToken().equals(old.adminToken());
+                    if (reauth) auth.clearAll();
+                    result.addProperty("reauthenticate", reauth);
+                    result.addProperty("listenerChanged", rebind);
+                }
+            }
+        } catch (KikoConfigEditor.Conflict changed) {
+            sendJson(exchange, 409, errorJson(changed.getMessage()));
+            return;
+        } catch (IOException invalid) {
+            sendJson(exchange, 400, errorJson(invalid.getMessage()));
+            return;
+        } catch (RuntimeException invalid) {
+            // TOML、JSON 或数值转换异常可能回显输入内容，不能把凭据写入日志或响应。
+            sendJson(exchange, 400, errorJson("配置格式或字段类型无效，请检查输入。"));
+            return;
+        }
+        sendJson(exchange, 200, result);
+    }
+
+    private static void checkListener(KikoSettings.Web next, KikoSettings.Web old) throws IOException {
+        // 同端口切换网卡时旧监听仍在使用该端口，先校验目标网卡是否可绑定。
+        try (var probe = new java.net.ServerSocket()) {
+            int port = old.enabled() && old.port() == next.port() ? 0 : next.port();
+            probe.bind(new InetSocketAddress(next.host(), port));
+        } catch (IOException | IllegalArgumentException failure) {
+            throw new IOException("无法监听此地址或端口，请检查网卡地址和端口占用。");
+        }
+    }
+
     private void serveStatic(HttpExchange exchange, String path, boolean headOnly) throws IOException {
         String resource;
         String contentType;
@@ -328,11 +400,11 @@ public final class KikoWebServer implements AutoCloseable {
                 resource = "/web/index.html";
                 contentType = "text/html; charset=utf-8";
             }
-            case "/base.css", "/app.css" -> {
+            case "/base.css", "/app.css", "/config.css" -> {
                 resource = "/web" + path;
                 contentType = "text/css; charset=utf-8";
             }
-            case "/core.js", "/tools.js", "/chats.js", "/panels.js", "/app.js" -> {
+            case "/core.js", "/tools.js", "/chats.js", "/panels.js", "/config.js", "/app.js" -> {
                 resource = "/web" + path;
                 contentType = "application/javascript; charset=utf-8";
             }

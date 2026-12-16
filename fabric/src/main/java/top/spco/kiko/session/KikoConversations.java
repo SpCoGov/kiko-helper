@@ -276,6 +276,10 @@ public final class KikoConversations {
         }
     }
 
+    public void aiConfigChanged() {
+        hud.invalidateConfig();
+    }
+
     public void tick(MinecraftServer server, boolean serviceEnabled) {
         if (serviceEnabled) aura.tick(KikoPlayer.online(server));
         tickEvents(server, serviceEnabled);

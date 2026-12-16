@@ -21,6 +21,7 @@
 
   function showLogin(errMsg = "") {
     state.authenticated = false;
+    KikoAdmin.resetConfig();
     syncViewportLock();
     stopAutoRefresh();
     $("app-view").classList.add("hidden");
@@ -56,6 +57,8 @@
           if (state.selectedChatId > 0) loadChatDetail(state.selectedChatId, true);
         } else if (state.activeTab === "skills") {
           loadSkills(true);
+        } else if (state.activeTab === "config") {
+          KikoAdmin.syncConfig();
         }
       }, 5000);
     }
@@ -84,6 +87,10 @@
     state.filteredToolCalls = null;
     if (resetChatOffset) state.chatsPage.offset = 0;
     await loadDashboard(false);
+    if (state.activeTab === "config") {
+      if (state.authenticated) await KikoAdmin.loadConfig(manual);
+      return;
+    }
     if (state.activeTab === "chats") {
       await loadChats(resetChatOffset, false);
       if (state.selectedChatId > 0) await loadChatDetail(state.selectedChatId, false);
@@ -103,7 +110,8 @@
     document.querySelectorAll("#nav-tabs button").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.tab === tab);
     });
-    ["overview", "chats", "tools", "skills", "quota", "storage"].forEach((name) => {
+    document.querySelector(".filter-bar").classList.toggle("hidden", tab === "config");
+    ["overview", "chats", "tools", "skills", "quota", "storage", "config"].forEach((name) => {
       $("tab-" + name).classList.toggle("hidden", name !== tab);
     });
     if (tab === "chats") {
@@ -117,6 +125,8 @@
       loadQuota(false);
     } else if (tab === "storage") {
       loadStorage(false);
+    } else if (tab === "config") {
+      KikoAdmin.loadConfig();
     }
   }
 

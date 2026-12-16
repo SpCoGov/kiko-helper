@@ -47,6 +47,15 @@ SQLite JDBC 驱动、Forge Config API Port `26.3.1` 以及默认 Skill 均已内
 
 首次启动服务端后，将在 `config/kiko/` 下生成 `ai.toml` 与 `service.toml`（若存在旧版 `.properties` 配置文件会自动迁移并保留原文件备份）。
 
+管理员登录网页后，打开 **系统配置**。在对应文件内编辑并点击 **保存并应用**。网页会校验设置并写回服务端的 TOML 文件，无需重启 Minecraft。
+
+| 页面 | 同步文件 | 生效时间 |
+|---|---|---|
+| 服务与事件 | `config/kiko/service.toml` | 服务启停、事件订阅和新事件的工具权限在保存后生效。出生点用于下次上线或重生。 |
+| 模型与接口 | `config/kiko/ai.toml` | 新任务自动使用保存的供应商、密钥、模型、代理、搜索、限额及上下文设置。已在执行的任务沿用启动时的参数。 |
+
+在“模型与接口”中，用“正在编辑”选择顶层或任一供应商配置组，用“保存后启用”选择实际使用的组。已有密钥只显示设置状态，留空保留原值，勾选“清除已保存的密钥”才会移除。开启自动刷新后，网页会检测文件或游戏命令造成的变化。未保存的改动不会被自动刷新覆盖。出现版本冲突时，请先记下改动，重新读取后再编辑。
+
 ### 1. 模型与接口配置（`config/kiko/ai.toml`）
 
 `ai.toml` 保存后将在下一项任务直接生效，无需重启服务端（兼容读取旧版驼峰键名 `compactThresholdTokens`、`historyTurns`、`conversationIdleMinutes`、`subagentModels`）：
@@ -167,6 +176,9 @@ event_hunger_disabled_tools = ["send_public_chat", "execute_command"]
 
 空列表 `[]` 表示不额外禁用任何工具。名单同样作用于该事件派出的分身和调查子代理。禁用某个工具仅阻止调用该工具，例如需要同时限制通过命令发言时，应一并禁用 `execute_command`。普通玩家对话不受这些名单影响。`/kiko events` 和麦泽的订阅管理工具不会覆盖名单。
 
+#### Web 管理面板
+
+Web 管理面板的监听参数同样位于 `service.toml`。修改地址或端口后，面板会自动切换到新地址，请稍后重新登录。修改固定密钥会使现有登录失效。关闭面板后，将文件中的 `web_enabled` 改回 `true` 即可重新开启。
 
 ```toml
 web_enabled = true

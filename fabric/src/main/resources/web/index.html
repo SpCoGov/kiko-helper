@@ -7,6 +7,7 @@
   <link rel="icon" type="image/png" href="/kiko-avatar.png">
   <link rel="stylesheet" href="/base.css">
   <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/config.css">
 </head>
 <body>
   <!-- 登录视图 -->
@@ -125,6 +126,7 @@
       <button type="button" data-tab="skills">技能目录与使用</button>
       <button type="button" data-tab="quota">额度与计费</button>
       <button type="button" data-tab="storage">硬盘占用监控</button>
+      <button type="button" data-tab="config">系统配置</button>
     </nav>
 
     <main class="main-content">
@@ -377,6 +379,22 @@
           </div>
         </div>
       </section>
+      <section id="tab-config" class="tab-pane hidden" aria-label="系统配置">
+        <div class="cfg-bar">
+          <div class="segmented" id="cfg-files" aria-label="配置文件">
+            <button type="button" data-file="service" class="active">服务与事件</button>
+            <button type="button" data-file="ai">模型与接口</button>
+          </div>
+          <span id="cfg-path"></span>
+          <div class="cfg-actions">
+            <span id="cfg-state" role="status"></span>
+            <button type="button" id="cfg-reload" class="btn btn-secondary btn-sm">重新读取</button>
+            <button type="button" id="cfg-save" class="btn btn-primary btn-sm" disabled>保存并应用</button>
+          </div>
+        </div>
+        <div id="cfg-error" class="alert-error hidden" role="alert"></div>
+        <div id="cfg-fields"></div>
+      </section>
     </main>
   </div>
 
@@ -384,6 +402,7 @@
   <script src="/tools.js"></script>
   <script src="/chats.js"></script>
   <script src="/panels.js"></script>
+  <script src="/config.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

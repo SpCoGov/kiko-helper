@@ -54,7 +54,11 @@ public final class KikoService {
     private Runnable activePermissionsRelease;
     private final List<AutoCloseable> lpSubscriptions = new ArrayList<>();
     private String lastSpawnError;
-    private KikoWebServer webServer;
+    private volatile KikoWebServer webServer;
+    private KikoConversations conversations;
+    private KikoSettings.Web appliedWeb;
+    private CompletableFuture<Void> retiringWeb;
+    private boolean appliedEnabled;
     private final KikoWebServer.UserCacheReader userCache = new KikoWebServer.UserCacheReader();
 
     public void prepareConfig(String modId) {
@@ -92,7 +96,10 @@ public final class KikoService {
 
     public void open(MinecraftServer server, KikoConversations chats) {
         try {
+            conversations = chats;
             settings = KikoSettings.load();
+            appliedEnabled = settings.enabled();
+            appliedWeb = settings.web();
             registerLuckPermsStyleWatcher(server);
             maintain(server);
             if (settings.web().enabled()) startWeb(server, chats, settings.web());
@@ -168,6 +175,18 @@ public final class KikoService {
     }
 
     public void tick(MinecraftServer server) {
+        var current = settings;
+        if (current != null && conversations != null) {
+            reconcileWeb(server, current.web());
+            if (appliedEnabled != current.enabled()) {
+                appliedEnabled = current.enabled();
+                if (appliedEnabled) maintain(server);
+                else {
+                    conversations.cancelAll();
+                    stopFakePlayer(server);
+                }
+            }
+        }
         if (!enabled()) {
             if (KikoPlayer.online(server) != null || !KikoPlayer.onlineWorkers(server).isEmpty()) {
                 stopFakePlayer(server);
@@ -197,6 +216,9 @@ public final class KikoService {
         closeLuckPermsStyleWatcher();
         stopWeb();
         stopFakePlayer(server);
+        conversations = null;
+        settings = null;
+        appliedWeb = null;
     }
 
     private void stopFakePlayer(MinecraftServer server) {
@@ -333,7 +355,7 @@ public final class KikoService {
         if (webServer == null) {
             if (!settings.web().enabled()) {
                 KikoMessages.send(source, KikoMessages.warn(
-                    "麦泽网页管理面板已在 config/kiko/service.toml 中停用（web_enabled = false），修改后重启生效。"));
+                    "麦泽网页管理面板已在 config/kiko/service.toml 中停用，将 web_enabled 改为 true 后自动启用。"));
                 return 1;
             }
             return fail(source, "麦泽网页管理面板未能启动，请检查 config/kiko/service.toml 中的监听地址和端口（"
@@ -359,6 +381,24 @@ public final class KikoService {
             .append(KikoMessages.styled("（点击复制，5 分钟内有效）", KikoMessages.MUTED));
         KikoMessages.send(source, message);
         return 1;
+    }
+
+    private void reconcileWeb(MinecraftServer server, KikoSettings.Web web) {
+        if (retiringWeb != null) {
+            if (!retiringWeb.isDone()) return;
+            retiringWeb = null;
+        }
+        if (web.equals(appliedWeb)) return;
+        if (webServer != null && (!web.enabled() || appliedWeb == null
+                || appliedWeb.port() != web.port() || !appliedWeb.host().equals(web.host()))) {
+            var old = webServer;
+            webServer = null;
+            retiringWeb = CompletableFuture.runAsync(old::retire, Thread::startVirtualThread);
+            appliedWeb = null;
+            return;
+        }
+        appliedWeb = web;
+        if (web.enabled() && webServer == null) startWeb(server, conversations, web);
     }
 
     private void startWeb(MinecraftServer server, KikoConversations chats, KikoSettings.Web web) {
@@ -395,6 +435,39 @@ public final class KikoService {
             @Override
             public Path configFile() {
                 return chats.configFile();
+            }
+
+            @Override
+            public KikoSettings serviceSettings() {
+                return settings;
+            }
+
+            @Override
+            public String saveServiceSettings(KikoSettings expected, KikoSettings next) {
+                return runOnServer(server, () -> {
+                    try {
+                        if (!expected.equals(KikoSettings.load())) return "配置已变化，请重新读取后再保存。";
+                        var spawn = next.spawn();
+                        if (spawn != null && !spawn.equals(expected.spawn())) {
+                            try {
+                                var level = KikoPlayer.validateSpawnLevel(server, spawn);
+                                if (!level.getWorldBorder().isWithinBounds(BlockPos.containing(spawn.x(), spawn.y(), spawn.z())))
+                                    return "出生点超出世界边界。";
+                            } catch (IOException | IllegalArgumentException invalid) {
+                                return "出生点所在维度或坐标无效。";
+                            }
+                        }
+                        save(next);
+                        return null;
+                    } catch (IOException failure) {
+                        return "写入 service.toml 失败，请检查文件权限和配置。";
+                    }
+                }, "服务端主线程繁忙，请稍后重试。");
+            }
+
+            @Override
+            public void aiConfigChanged() {
+                server.execute(chats::aiConfigChanged);
             }
 
             @Override

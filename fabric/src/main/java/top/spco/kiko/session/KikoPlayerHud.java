@@ -136,6 +136,10 @@ final class KikoPlayerHud {
         sidebars.clear();
         sidebarHistory.clear();
         lastTasks.clear();
+        invalidateConfig();
+    }
+
+    void invalidateConfig() {
         baselineCache.clear();
         baselineAttempts.clear();
         cachedSidebarConfig = null;

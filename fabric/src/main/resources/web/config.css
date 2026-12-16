@@ -1,0 +1,77 @@
+#tab-config { gap: 16px; }
+.cfg-bar, .cfg-actions, .cfg-row, .cfg-toggle, .cfg-clear {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.cfg-bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--bg);
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+.cfg-actions { margin-left: auto; }
+#cfg-state, #cfg-path, .cfg-help, .cfg-clear, .cfg-field small {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+#cfg-state[data-dirty="true"] { color: var(--accent); }
+#cfg-path, .cfg-tool small { font-family: ui-monospace, Consolas, monospace; }
+#cfg-fields, .cfg-scope { display: grid; gap: 16px; min-width: 0; }
+.cfg-grid {
+  display: grid;
+  gap: 18px 24px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+.cfg-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.cfg-scope > .cfg-grid { align-items: stretch; }
+.cfg-scope > .cfg-grid > .card { display: flex; flex-direction: column; }
+.cfg-scope > .cfg-grid > .card > [data-list="tools"] { margin-top: auto; }
+.cfg-field { display: grid; gap: 6px; min-width: 0; }
+.cfg-field > span:first-child, .cfg-toggle { font-size: 14px; font-weight: 600; }
+:is(#tab-config, #event-fields) :is(input:not([type=checkbox]), select, textarea) {
+  background: var(--bg-elevated);
+  border: 1px solid #3b4b67;
+  border-radius: 7px;
+  padding: 9px 11px;
+  color: var(--text);
+  color-scheme: dark;
+  font: inherit;
+  font-size: 14px;
+  min-width: 0;
+  width: 100%;
+}
+#tab-config textarea { resize: vertical; min-height: 82px; }
+:is(#tab-config, #event-fields) input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); margin: 0; }
+:is(#tab-config, #event-fields) :is(input, select, textarea, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+:is(#tab-config, #event-fields) :disabled { opacity: .6; }
+.cfg-row > :is(input, select, .cfg-field) { flex: 1 1 150px; }
+.cfg-field small { line-height: 1.5; font-weight: normal; overflow-wrap: anywhere; }
+.cfg-help { margin: 0; }
+.cfg-wide { grid-column: 1 / -1; }
+.cfg-toggle, .cfg-clear, .cfg-tool { cursor: pointer; }
+.cfg-row + .cfg-row, .cfg-tools, .cfg-list, .cfg-foot { margin-top: 12px; }
+.cfg-tools { border-top: 1px solid var(--border); padding-top: 12px; }
+.cfg-tools summary { cursor: pointer; color: var(--accent); font-size: 14px; }
+.cfg-tools summary + input { margin-top: 12px; }
+.cfg-list { max-height: 290px; overflow-y: auto; }
+.cfg-tool { display: flex; gap: 10px; padding: 6px; align-items: center; border-radius: 6px; }
+.cfg-tool:hover { background: var(--bg-hover); }
+.cfg-tool span { display: grid; font-size: 14px; overflow-wrap: anywhere; }
+.cfg-tool small { color: var(--text-muted); }
+.cfg-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.cfg-tags span { font-size: 12px; padding: 2px 8px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); overflow-wrap: anywhere; }
+.cfg-windows { display: grid; gap: 8px; }
+.cfg-windows .cfg-row { margin-top: 0; }
+@media (max-width: 850px) {
+  .cfg-grid { grid-template-columns: minmax(0, 1fr); }
+  #tab-config .card { padding: 16px; min-width: 0; }
+  .cfg-actions { margin-left: 0; }
+  .cfg-bar { gap: 8px; }
+  #cfg-path { display: none; }
+  .cfg-windows .cfg-row > input { flex-basis: 100px; }
+}

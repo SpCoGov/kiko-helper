@@ -160,11 +160,16 @@ public final class KikoPlayer extends ServerPlayer {
         }
     }
 
-    private static ServerLevel loadSpawnLevel(MinecraftServer server, KikoSettings.Spawn point) throws IOException {
+    static ServerLevel validateSpawnLevel(MinecraftServer server, KikoSettings.Spawn point) throws IOException {
         var level = server.getLevel(ResourceKey.create(Registries.DIMENSION, Identifier.parse(point.dimension())));
         var pos = BlockPos.containing(point.x(), point.y(), point.z());
         if (level == null || !level.isInWorldBounds(pos)) throw new IOException("出生点所在维度或坐标无效。");
-        level.getChunkAt(pos);
+        return level;
+    }
+
+    private static ServerLevel loadSpawnLevel(MinecraftServer server, KikoSettings.Spawn point) throws IOException {
+        var level = validateSpawnLevel(server, point);
+        level.getChunkAt(BlockPos.containing(point.x(), point.y(), point.z()));
         return level;
     }
 

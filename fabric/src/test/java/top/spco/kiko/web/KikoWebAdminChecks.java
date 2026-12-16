@@ -4,6 +4,8 @@ import static top.spco.kiko.KikoChecks.json;
 
 import top.spco.kiko.ai.KikoAgentChecks;
 import top.spco.kiko.config.KikoStorage;
+import top.spco.kiko.config.KikoAiConfig;
+import top.spco.kiko.config.KikoSettings;
 import top.spco.kiko.config.KikoTelemetry;
 import top.spco.kiko.session.KikoHistory;
 import top.spco.kiko.tool.KikoTools;
@@ -101,6 +103,14 @@ public final class KikoWebAdminChecks {
         var liveTimings = new KikoTelemetry("main");
         long[] liveTimingTurn = {0};
         var backend = new KikoWebServer.Backend() {
+            private volatile KikoSettings settings = new KikoSettings(true, null,
+                new KikoSettings.Web(true, "127.0.0.1", 9910, staticSecret));
+            @Override public KikoSettings serviceSettings() { return settings; }
+            @Override public String saveServiceSettings(KikoSettings expected, KikoSettings next) {
+                if (!settings.equals(expected)) return "配置冲突";
+                settings = next;
+                return null;
+            }
             @Override public String adminToken() { return staticSecret; }
             @Override public Path configFile() { return aiFile; }
             @Override public KikoStorage.Paths storagePaths() {
@@ -141,7 +151,9 @@ public final class KikoWebAdminChecks {
             assert htmlRes.statusCode() == 200 && htmlRes.body().contains("麦泽 Kiko 管理面板");
             assert "DENY".equals(htmlRes.headers().firstValue("X-Frame-Options").orElse(""));
             assert htmlRes.headers().firstValue("Content-Security-Policy").orElse("").contains("script-src 'self'");
-            for (String asset : List.of("/base.css", "/app.css", "/core.js", "/tools.js", "/chats.js", "/panels.js", "/app.js")) {
+            assert htmlRes.body().contains("系统配置");
+            for (String asset : List.of("/base.css", "/app.css", "/config.css", "/core.js", "/tools.js", "/chats.js",
+                    "/panels.js", "/config.js", "/app.js")) {
                 assert http.send(HttpRequest.newBuilder(URI.create(root + asset)).GET().build(),
                     HttpResponse.BodyHandlers.ofString()).statusCode() == 200 : asset;
             }
@@ -471,6 +483,7 @@ public final class KikoWebAdminChecks {
             assert dashProfiles.size() == 2 && Set.copyOf(dashProfiles).equals(Set.of("openai_grp", "claude_grp"));
             assert "anthropic".equals(profileSvc.get("provider").getAsString());
             assert "claude-sonnet-4-5".equals(profileSvc.get("defaultModel").getAsString());
+            checkConfig(http, root, cookiePair, aiFile, backend);
 
             // 7. 退出登录注销会话与连续错输密码触发 429 速率限制
             assert http.send(HttpRequest.newBuilder(URI.create(root + "/api/auth/logout"))
@@ -503,5 +516,83 @@ public final class KikoWebAdminChecks {
                 }
             }
         }
+    }
+    private static HttpResponse<String> configRequest(HttpClient client, String uri, String cookie, String body)
+        throws Exception {
+        var request = HttpRequest.newBuilder(URI.create(uri));
+        if (cookie != null) request.header("Cookie", cookie);
+        if (body != null) request.header("X-Kiko-Admin", "1").header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(body));
+        return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static void checkConfig(HttpClient client, String root, String cookie, Path file, KikoWebServer.Backend backend)
+        throws Exception {
+        String ai = root + "/api/config/ai";
+        String service = root + "/api/config/service";
+        for (String path : List.of(ai, service)) {
+            assert configRequest(client, path, null, null).statusCode() == 401;
+            assert client.send(HttpRequest.newBuilder(URI.create(path)).header("Cookie", cookie)
+                .POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.ofString()).statusCode() == 403;
+        }
+        String original = "# keep comment\nhistoryTurns = 5\nopenai_admin_key = \"hidden-root-secret\"\n"
+            + "future_key = \"keep\"\n" + Files.readString(file);
+        Files.writeString(file, original);
+        var doc = configRequest(client, ai, cookie, null);
+        assert doc.statusCode() == 200 && !doc.body().contains("secret") : doc.statusCode();
+        var data = json(doc.body());
+        String rev = data.get("revision").getAsString();
+        assert data.getAsJsonObject("values").get("history_turns").getAsInt() == 5;
+        for (String invalid : List.of("{\"history_turns\":51}", "{\"max_output_tokens\":3}",
+            "{\"context_window_tokens\":{\"test\":0}}", "{\"provider\":\"invalid\"}", "{\"unknown_key\":1}")) {
+            var bad = configRequest(client, ai, cookie, "{\"revision\":\""+rev+"\",\"values\":"+invalid+"}");
+            assert bad.statusCode() == 400 && !bad.body().contains("secret");
+            assert Files.readString(file).equals(original);
+        }
+        var edit = """
+            {"revision":"%s","activeProfile":"test.group","values":{"history_turns":8,"max_workers":2,"mcw_wiki":false},
+              "profiles":[{"name":"test.group","values":{"provider":"gemini","api_key":"hidden-new-secret",
+                "default_model":"a.b","models":["a.b","b"],"context_window_tokens":{"a.b":32000}}},
+                {"name":"claude_grp","values":{"max_tool_calls":18}}]}
+            """.formatted(rev);
+        var saved = configRequest(client, ai, cookie, edit);
+        assert saved.statusCode() == 200 && !saved.body().contains("secret") : saved.statusCode();
+        var loaded = KikoAiConfig.load(file);
+        assert loaded.activeProfile().equals("test.group") && loaded.apiKey().equals("hidden-new-secret");
+        assert loaded.historyTurns() == 8 && loaded.maxWorkers() == 2 && !loaded.mcwWiki();
+        assert loaded.contextWindows().get("a.b") == 32000;
+        String written = Files.readString(file);
+        assert written.contains("keep comment") && written.contains("future_key") && written.contains("oai-secret-key");
+        assert !written.contains("historyTurns");
+        assert configRequest(client, ai, cookie, edit).statusCode() == 409;
+        var remove = """
+            {"revision":"%s","activeProfile":"claude_grp","values":{"openai_admin_key":""},
+             "profiles":[{"name":"test.group","remove":true}]}
+            """.formatted(json(saved.body()).get("revision").getAsString());
+        assert configRequest(client, ai, cookie, remove).statusCode() == 200;
+        assert KikoAiConfig.load(file).maxToolCalls() == 18 && KikoAiConfig.load(file).apiKey().equals("ant-secret-key");
+        assert !Files.readString(file).contains("hidden-");
+
+        var current = configRequest(client, service, cookie, null);
+        assert current.statusCode() == 200 && !current.body().contains(backend.adminToken());
+        assert !current.body().contains("aura");
+        String revision = json(current.body()).get("revision").getAsString();
+        for (var invalid : List.of("{\"event_hunger_threshold\":0}", "{\"dimension\":\"minecraft:overworld\"}",
+                "{\"aura_enabled\":true}", "{\"aura_categories\":[\"monster\"]}", "{\"aura_types\":[\"zombie\"]}",
+                "{\"web_admin_token\":\"short\"}", "{\"event_hunger_disabled_tools\":[1]}", "{\"web_port\":0}")) {
+            var bad = configRequest(client, service, cookie, "{\"revision\":\""+revision+"\",\"values\":"+invalid+"}");
+            assert bad.statusCode() == 400 && !bad.body().contains(backend.adminToken());
+        }
+        String serviceEdit = """
+            {"revision":"%s","values":{"event_attack":false,"event_hunger":"any","event_hunger_threshold":8,
+            "event_hunger_disabled_tools":["send_public_chat"],"dimension":"minecraft:overworld",
+            "x":1.5,"y":80,"z":-23,"yaw":90,"pitch":0}}
+            """.formatted(revision);
+        var changed = configRequest(client, service, cookie, serviceEdit);
+        assert changed.statusCode() == 200 && !changed.body().contains(backend.adminToken());
+        var updated = backend.serviceSettings();
+        assert updated.web().adminToken().equals(backend.adminToken()) && updated.spawn().yaw() == 90;
+        assert !updated.events().attack() && updated.events().hungerDisabledTools().equals(List.of("send_public_chat"));
+        assert configRequest(client, service, cookie, serviceEdit).statusCode() == 409;
     }
 }
