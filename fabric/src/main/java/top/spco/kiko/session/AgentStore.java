@@ -136,6 +136,12 @@ public final class AgentStore implements AutoCloseable {
     private final AgentPlans plans;
     /** 生成任务和问题快照的查询组件。 */
     private final AgentQueries queries;
+    /** 处理执行进度、失败与交付的组件。 */
+    private final AgentProgress progress;
+    /** 处理等待条件和验收规则的组件。 */
+    private final AgentFlow flow;
+    /** 校验手工操作并计算目标状态的编辑组件。 */
+    private final AgentTaskEditor editor;
 
     /**
      * 使用系统时钟打开存档。自动补齐旧库字段，并在同一启动事务中恢复上次中断的执行。
@@ -163,6 +169,9 @@ public final class AgentStore implements AutoCloseable {
             states = new AgentTaskTransitions(db, reservations);
             plans = new AgentPlans(db, states);
             queries = new AgentQueries(db);
+            progress = new AgentProgress(db, states, plans, memories);
+            flow = new AgentFlow(db, states, plans, progress);
+            editor = new AgentTaskEditor(db, states, plans, flow, progress);
             db.transaction(() -> {
                 AgentSchema.migrate(db);
                 states.recover(true);
@@ -205,6 +214,10 @@ public final class AgentStore implements AutoCloseable {
             case "tasks", "memories" -> queries.search(actor, p, action.equals("tasks"));
             case "task" -> queries.task(num(p, "id"));
             case "memory" -> memories.memory(num(p, "id"));
+            case "create" -> queries.task(editor.create(actor, p));
+            case "plan", "criteria", "condition" -> queries.task(flow.configure(actor, action, p));
+            case "edit", "pause", "resume", "cancel", "link", "share", "review", "complete", "verify",
+                "retry", "wake", "reschedule" -> queries.task(editor.modify(actor, action, p));
             case "remember", "correct", "forget", "confirm" -> memories.remember(actor, action, p);
             default -> throw new IllegalArgumentException("未知的任务或记忆操作。");
         });
@@ -411,6 +424,136 @@ public final class AgentStore implements AutoCloseable {
             check(run);
             return work.run();
         });
+    }
+
+    /**
+     * 取出本轮到期的条件或验收检查，在释放存档锁后进行世界采样。
+     *
+     * @return 最多 24 个包含版本和规则的采样请求
+     * @throws SQLException 读取待采样任务失败
+     */
+    synchronized List<AgentFlow.Probe> dueProbes() throws SQLException {
+        return flow.due();
+    }
+
+    /**
+     * 判断采样目标是否仍有效。采样完成后 {@link #sampled} 还会在事务内复查。
+     *
+     * @param probe 采样开始前保存的任务和版本快照
+     * @return 版本、状态与父链仍允许本次检查时为真
+     * @throws SQLException 核对采样目标失败
+     */
+    synchronized boolean applies(AgentFlow.Probe probe) throws SQLException {
+        return flow.applies(probe);
+    }
+
+    /**
+     * 在事务中复查采样依据并处理等待、重试或验收。过时的结果会被丢弃。
+     *
+     * @param probe 采样开始前保存的任务和版本快照
+     * @param result 游戏线程对该次请求采集的实测报告
+     * @return 需要告知用户的结果摘要，无需通知或结果过期时为空串
+     * @throws SQLException 读取任务或写回采样结果失败
+     */
+    synchronized String sampled(AgentFlow.Probe probe, AgentRules.Report result) throws SQLException {
+        return db.transaction(() -> flow.sampled(probe, result));
+    }
+
+    /**
+     * 由执行者提交子计划。成功后原执行权失效，后续工作由计划调度。
+     *
+     * @param r 当前步骤的执行凭据
+     * @param p 包含节点、依赖及调整说明的计划参数
+     * @throws IllegalArgumentException 计划存在循环依赖、覆盖已完成工作或不满足重排条件
+     * @throws AgentStore.Conflict 执行权已失效
+     * @throws SQLException 读写当前存档的数据库失败
+     */
+    synchronized void installPlan(Run r, JsonObject p) throws SQLException {
+        withRun(r, () -> {
+            flow.install(r, p);
+            return null;
+        });
+    }
+
+    /**
+     * 为独立任务首次补充可实测的验收条件。仅在事务提交后推进凭据版本，提交失败时保留原版本。
+     *
+     * @param r 当前步骤的执行凭据
+     * @param p 包含非空 {@code checks} 数组的工具参数
+     * @throws IllegalArgumentException 条件无效、已经绑定或任务不允许补充条件
+     * @throws AgentStore.Conflict 执行权已失效
+     * @throws SQLException 读写当前存档的数据库失败
+     */
+    synchronized void bindChecks(Run r, JsonObject p) throws SQLException {
+        withRun(r, () -> {
+            flow.bind(r, p);
+            return null;
+        });
+        r.version++;
+    }
+
+    /**
+     * 检查当前任务是否配置了自动验收规则。
+     *
+     * @param r 当前步骤的执行凭据
+     * @return 提交完成后还需实测时为真
+     * @throws AgentStore.Conflict 执行权已失效
+     * @throws SQLException 查询验收规则失败
+     */
+    synchronized boolean needsVerification(Run r) throws SQLException {
+        check(r);
+        return progress.verifying(r.task);
+    }
+
+    /**
+     * 登记本次执行失败，依据失败类型、重试预算和未确认操作决定下一步。
+     *
+     * @param r 当前步骤的执行凭据
+     * @param kind 执行器上报的失败类别
+     * @param detail 失败原因及已完成操作
+     * @throws IllegalArgumentException 类别未知或未说明原因
+     * @throws AgentStore.Conflict 执行权已失效
+     * @throws SQLException 读写当前存档的数据库失败
+     */
+    synchronized void failure(Run r, String kind, String detail) throws SQLException {
+        withRun(r, () -> {
+            progress.failure(r, kind, detail);
+            return null;
+        });
+    }
+
+    /**
+     * 不附带经验摘要地提交一个步骤检查点。最终状态由 {@link AgentProgress#finish} 决定。
+     *
+     * @param r 当前步骤的执行凭据
+     * @param next 请求的检查点状态码
+     * @param progress 本步骤的实际进展
+     * @param done 已完成的最后一个步骤序号，从一开始，零表示不推进
+     * @param seconds 等待时长，单位为秒，零表示不设定时唤醒
+     * @throws IllegalArgumentException 状态、进度、等待时长或交付条件无效
+     * @throws AgentStore.Conflict 执行权已失效
+     * @throws SQLException 读写当前存档的数据库失败
+     */
+    synchronized void finish(Run r, String next, String progress, int done, long seconds) throws SQLException {
+        finish(r, next, progress, done, seconds, "");
+    }
+
+    /**
+     * 提交步骤检查点和可选经验。未确认的操作会阻止自动交付，启用实测的任务要先通过验收。
+     *
+     * @param r 当前步骤的执行凭据
+     * @param next 请求的检查点状态码
+     * @param progress 本步骤的实际进展
+     * @param done 已完成的最后一个步骤序号，从一开始，零表示不推进
+     * @param seconds 等待时长，单位为秒，零表示不设定时唤醒
+     * @param lesson 待核实的经验摘要，空串表示没有经验
+     * @return 处理后的状态码，可能是待核实、验收中或下一周期的等待状态
+     * @throws IllegalArgumentException 状态、进度、等待时长或交付条件无效
+     * @throws AgentStore.Conflict 执行权已失效
+     * @throws SQLException 读写当前存档的数据库失败
+     */
+    synchronized String finish(Run r, String next, String progress, int done, long seconds, String lesson) throws SQLException {
+        return withRun(r, () -> this.progress.finish(r, next, progress, done, seconds, lesson));
     }
 
     /**
