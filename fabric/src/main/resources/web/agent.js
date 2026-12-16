@@ -64,7 +64,7 @@
             if(!item.checked){
               if(item.depth<4)actions.push(actionButton("plan"));
               actions.push(actionButton("criteria"));
-              if(!waiting && !item.wake && !item.replan_reason && (!item.children_remaining || item.state==="paused"))
+              if(!waiting && !item.wake && !item.wake_tick && !item.replan_reason && (!item.children_remaining || item.state==="paused"))
                 actions.push(actionButton("condition"));
               if(!item.children_remaining && !item.replan_reason){
                 if(!item.held_by && ["queued","running","failed"].includes(item.state))
@@ -77,7 +77,8 @@
       }
       const done=item.steps.filter(x=>x.done).length;
       body=questionCards(item);
-      if(item.wake)body+=`<div class="agent-wake"><small>${item.state==="paused"?"已暂停 · 原唤醒时间":"下次唤醒"} · ${esc(zone)}</small><strong>${esc(wakeTime(item.wake))}</strong><span data-due="${item.wake}"></span></div>`;
+      if(item.wake_tick)body+=`<div class="agent-wake"><small>${item.state==="paused"?"任务已暂停 · 原倒计时":"下次唤醒"} · 20 tick = 1 游戏秒</small><strong>${flow.gameTimer(item.wake_tick)}</strong><small>按服务器游戏进度刷新，世界暂停时停止计时。</small></div>`;
+      else if(item.wake)body+=`<div class="agent-wake"><small>${item.state==="paused"?"已暂停 · 原唤醒时间":"下次唤醒"} · ${esc(zone)}</small><strong>${esc(wakeTime(item.wake))}</strong><span data-due="${item.wake}"></span></div>`;
       body+=description("目标与约束",item.goal)+description("验收条件",item.acceptance);
       if(item.reason) body+=`<p class="agent-note">${esc(item.reason)}</p>`;
       body+=flow.details(item,badge);
@@ -85,7 +86,7 @@
         <ol class="agent-steps">${item.steps.map(x=>`<li class="${x.done?"done":""}">${x.done?"✓":x.pos}　${esc(x.text)}</li>`).join("")}</ol>`;
       body+=description("最新进度",item.progress||"尚无执行回执")
         +description("任务设置",`优先级 ${item.priority} · ${["kiko:events","console"].includes(owner)?"独立执行":item.offline?"允许离线执行":"在线执行"}`)
-        +description("执行周期", item.repeat_seconds ? `每次完成后等待 ${item.repeat_seconds} 秒` : item.schedule!=="once"?`${cycles[item.schedule]} · 从 ${item.start_at.replace("T"," ")} 起 · ${item.zone}` : "单次任务")
+        +description("执行周期", item.repeat_seconds ? `每次完成后等待 ${item.repeat_seconds} 游戏秒` : item.schedule!=="once"?`${cycles[item.schedule]} · 从 ${item.start_at.replace("T"," ")} 起 · ${item.zone}` : "单次任务")
         +description("关联对话",item.chats.map(c=>"#"+c.chat).join("、"))
         +description("协作者",item.collaborators.map(c=>c.actor+" · "+(c.role==="plan"?"计划":"控制")).join("，"));
       if(item.reservations.length)body+=description("物资预留",item.reservations.map(r=>`${r.resource} · ${r.item} × ${r.count} · ${fmtTime(r.expires)} 到期`).join("\n"));
@@ -130,10 +131,18 @@
         $("agent-pending").textContent=list.pending || "";
       }
       $("agent-status").textContent=tasks?list.scheduler+(view==="timers"?" · "+zone:""):"全员可查询 · 按归属管理";
-      const signature=JSON.stringify([tasks,list.items,list.total,page,item]);
-      if(auto && signature===lastSignature)return;
-      lastSignature=signature;
+      const signature=JSON.stringify([tasks,list.items,list.total,page,item],(key,value)=>key==="game_tick"?undefined:value);
       selected=item;
+      const refreshGameTimers=()=>{
+        if(!tasks)return;
+        flow.refreshTimers($("agent-items"),list.game_tick);
+        if(item)flow.refreshTimers($("agent-detail"),item.game_tick);
+      };
+      if(auto && signature===lastSignature){
+        refreshGameTimers();
+        return;
+      }
+      lastSignature=signature;
       $("agent-count").textContent=`共 ${list.total} 条 · 第 ${page} 页`;
       $("agent-prev").disabled=page===1;
       $("agent-next").disabled=page*20>=list.total;
@@ -141,8 +150,9 @@
         <span class="agent-bar">${badge(x)}<small>#${x.id} · ${esc(tasks?x.name:scopes[x.scope])}</small></span>
         <strong>${tasks && x.parent?"↳ #"+x.parent+" · ":""}${esc(tasks?x.title:x.topic)}</strong>
         <span class="agent-snippet">${esc(tasks?(x.progress||x.goal):(x.name+" · "+x.content))}</span>
-        <small>${tasks && x.wake?"唤醒 · "+esc(wakeTime(x.wake)):time(x.updated)}</small></button>`).join("") || '<div class="agent-empty">暂无记录</div>';
+        <small>${tasks && x.wake_tick?flow.gameTimer(x.wake_tick):tasks && x.wake?"唤醒 · "+esc(wakeTime(x.wake)):time(x.updated)}</small></button>`).join("") || '<div class="agent-empty">暂无记录</div>';
       $("agent-detail").innerHTML=details(item);
+      refreshGameTimers();
       countdown();
     } catch(e) { if(ticket===seq)warn(e.message); }
   }
@@ -172,14 +182,14 @@
         +input("验收条件","acceptance",item.acceptance,500)
         +input("执行计划 · 每行一步","steps",item.steps?.map(s=>s.text).join("\n"),3000,false,true)
         +`<div class="agent-pair"><label>优先级<select class="select-input" name="priority">${options({"0":"低","1":"普通","2":"高","3":"紧急"},item.priority??1)}</select></label>
-          ${seconds(item.wake || ["waiting","waiting_condition"].includes(item.suspended_state||item.state)
-            ?"延迟秒数 · 0 保留原等待":"延迟秒数 · 0 为立即",0)}</div>
+          ${seconds(item.wake_tick || item.wake || ["waiting","waiting_condition"].includes(item.suspended_state||item.state)
+            ?"延迟（游戏秒） · 0 保留原等待":"延迟（游戏秒） · 0 为立即",0)}</div>
           <div class="agent-pair">${dateInput("指定启动时间",item.start_at)}
             <label>日历重复<select class="select-input" name="schedule">${options(cycles,item.schedule||"once")}</select></label></div>
-          ${seconds("完成后重复间隔 · 0 表示单次，重复至少 60 秒",item.repeat_seconds||0,"repeat_seconds")}
+          ${seconds("完成后重复间隔（游戏秒） · 0 表示单次，重复至少 60 游戏秒",item.repeat_seconds||0,"repeat_seconds")}
           <label class="agent-check"><input type="checkbox" name="offline" ${item.offline?"checked":""}>允许玩家离线后继续独立工作</label>
         <label class="agent-check"><input type="checkbox" name="paused" ${["paused","failed","review"].includes(item.state)?"checked":""}>保存为暂停状态</label>`;
-      if(fresh)fields+=flow.fields("create",item,Date.now()+clockOffset);
+      if(fresh)fields+=flow.fields("create",item);
       if(!fresh && item.checks?.length)fields+=`<label class="agent-note hidden" data-check-policy>
         目标或验收要求有变化，请核对下方的 ${item.checks.length} 条自动验收条件
         <select class="select-input" name="check_policy" disabled>
@@ -193,17 +203,17 @@
     } else if(key==="clear_condition"){
       fields="<p>系统会移除等待条件，继续前需要重新核实现场。已暂停的任务仍会保持暂停。</p>";
     } else if(["plan","criteria","condition","verify"].includes(key)){
-      fields=flow.fields(key,item,Date.now()+clockOffset);
+      fields=flow.fields(key,item);
     } else if(key==="correct"||key==="remember"){
       if(fresh)fields+=`<label>记忆范围<select name="scope" class="select-input">${options(scopes,"self")}</select></label>`
         +input("个人记忆所属 UUID 或平台账号","owner","",100,false);
       fields+=input("主题","topic",item.topic,90)+input("内容","content",item.content,1200,true,true)
         +input("适用条件","context",item.context,160,false)+input("依据或备注","source","",400,false)
-        +seconds("有效秒数 · 0 为长期",item.expires?Math.max(1,Math.ceil((item.expires-Date.now()-clockOffset)/1000)):0)
+        +seconds("有效时间（现实秒） · 0 为长期",item.expires?Math.max(1,Math.ceil((item.expires-Date.now()-clockOffset)/1000)):0)
         +`<label class="agent-check"><input type="checkbox" name="candidate" ${item.confidence==="candidate"?"checked":""}>待确认，暂不自动召回</label>`;
       if(fresh)fields+='<label class="agent-check"><input type="checkbox" name="explicit">允许重新记录已遗忘的同一主题</label>';
     } else if(key==="reschedule"){
-      fields=seconds("从现在起等待的秒数",300)+dateInput("或指定本次唤醒时间")+"<small>只改下次唤醒，后续仍按原周期执行。</small>";
+      fields=seconds("从现在起等待的游戏秒数",300)+dateInput("或指定本次唤醒时间")+"<small>只改下次唤醒，后续仍按原周期执行。</small>";
     } else if(key==="answer"){
       const q=item.questions.find(x=>x.id===questionId && x.state==="pending");
       if(!q)return;

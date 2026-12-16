@@ -88,14 +88,21 @@ withFixture(async (browser, endpoint, width) => {
   await form.locator('#agent-close').click();
   await other.close();
 
-  // 夹具已前进两秒，单改优先级不应从保存时重新开始一小时倒计时。
+  // 夹具经过两秒但只推进 21 tick。面板刷新和修改优先级都应保留原目标游戏刻。
   await search(page,'倒计时-' + width);
+  const countdown=detail.locator('.agent-wake [data-game-due]');
+  await countdown.waitFor();
+  assert.equal(await countdown.textContent(),'剩余 71979 tick（3598.95 游戏秒）');
+  assert.equal(await detail.locator('[data-due]').count(),0);
+  await page.evaluate(()=>window.KikoAdmin.loadAgent(true));
+  assert.equal(await countdown.textContent(),'剩余 71979 tick（3598.95 游戏秒）');
   await detail.locator('[data-act=edit]').click();
   await form.locator('[name=priority]').selectOption('2');
   const timer = await submit(page,'edit');
   assert.equal(timer.status,200);
   assert.equal(timer.body.state,'waiting');
-  assert.equal(timer.body.wake - timer.body.created,3600000);
+  assert.equal(timer.body.wake,0);
+  assert.equal(timer.body.wake_tick - timer.body.game_tick,71979);
 
   // 改目标时明确做出决定。无确认、规则未改变、规则正确更新三种情形。
   await search(page,'交付任务-' + width);

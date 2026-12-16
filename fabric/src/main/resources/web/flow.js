@@ -3,6 +3,15 @@
   "use strict";
   const A=window.KikoAdmin;
   const {esc,fmtTime}=A;
+  const ticksPerSecond=20;
+  const gameTimer=target=>`<span data-game-due="${Number(target)}"></span>`;
+  // 倒计时只使用来自同一存档的游戏刻，浏览器时间和刷新间隔都不能推进游戏。
+  function refreshTimers(root,tick) {
+    for(const node of root.querySelectorAll("[data-game-due]")){
+      const left=Math.max(0,Number(node.dataset.gameDue)-tick);
+      node.textContent=left?`剩余 ${left} tick（${left/ticksPerSecond} 游戏秒）`:"已到期";
+    }
+  }
   const types={container:"容器数量",warehouse:"仓库总量",inventory:"背包数量",furnace:"熔炼完成",block:"指定方块",
     position:"到达位置",equipment:"已装备",schematic:"投影差异",player_online:"玩家在线",weather:"天气",time:"游戏时间"};
   const ops={gte:"≥",gt:">",eq:"=",lte:"≤",lt:"<"};
@@ -71,24 +80,24 @@
       <small>全部条件达标后才会完成。清空条件后，将使用文字验收要求和操作回执。</small>
       ${rules(item.checks)}
       ${group(number("最多自动重试次数","retry_limit",item.retry_limit??2,0,8),
-        number("首次重试间隔（秒）","retry_seconds",item.retry_seconds??30,1,86400))}
+        number("首次重试间隔（游戏秒）","retry_seconds",item.retry_seconds??30,1,86400))}
       ${text("受阻时的替代方案 · 可选","fallback",item.fallback,500,true,"例如先查备用库，只补齐实际差额")}
       <small>每次失败后间隔加倍，最长一天。缺少操作回执时暂停，等待人工核实。</small>
     </div>`;
   }
 
-  function waitFields(item,now,optional=false) {
-    const ttl=item.deadline ? Math.max(1,Math.ceil((item.deadline-now)/1000)) : 0;
+  function waitFields(item,optional=false) {
+    const ttl=item.deadline_tick ? Math.max(1,Math.ceil((item.deadline_tick-item.game_tick)/ticksPerSecond)) : 0;
     return `<div class="flow-wait">
       <small>${optional?"与定时、延迟启动三选一。不添加条件即按时间启动。":"服务器检查条件，满足后自动继续。超时会转为待核实。"}</small>
       ${group(select("触发方式","wait_mode",{all:"全部满足",any:"任一满足"},item.wait_mode),
-        number("超时秒数 · 0 表示一直等","timeout_seconds",ttl,0,315360000))}
+        number("超时（游戏秒） · 0 表示一直等","timeout_seconds",ttl,0,315360000))}
       ${rules(item.conditions?.length?item.conditions:optional?[]:[{type:"player_online"}])}</div>`;
   }
-  function fields(key,item,now) {
+  function fields(key,item) {
     if(key==="criteria")return policy(item);
-    if(key==="condition")return waitFields(item,now);
-    if(key==="create")return `<details class="flow-extra"><summary>满足条件后启动</summary>${waitFields(item,now,true)}</details>`;
+    if(key==="condition")return waitFields(item);
+    if(key==="create")return `<details class="flow-extra"><summary>满足条件后启动</summary>${waitFields(item,true)}</details>`;
     if(key==="plan"){
       const completed=item.children.filter(n=>n.state==="completed");
       const todo=item.children.filter(n=>n.state!=="completed");
@@ -224,9 +233,9 @@
     return `<section class="flow-card">
       <div class="flow-row"><b>${check?"自动验收":"等待条件"}</b><small>${any?"任一":"全部"}满足 · ${list.length} 项</small></div>
       ${stats}
-      ${!check && item.deadline?`<small>截止时间 · ${esc(fmtTime(item.deadline))}</small>`:""}
+      ${!check && item.deadline_tick?`<small>等待超时 · ${gameTimer(item.deadline_tick)}</small>`:""}
       ${report && (report.at || item.probed_at)?`<small>上次检查 · ${esc(fmtTime(report.at||item.probed_at))}</small>`:""}
-      ${check && item.state==="verifying" && item.probe_after?`<small>下次复查 · ${esc(fmtTime(item.probe_after))}</small>`:""}
+      ${check && item.state==="verifying" && item.probe_after_tick?`<small>下次复查 · ${gameTimer(item.probe_after_tick)}</small>`:""}
     </section>`;
   }
   function details(item,badge) {
@@ -246,10 +255,10 @@
     if(item.replan_reason)body+=`<p class="agent-note">待重新规划 · ${esc(item.replan_reason)}</p>`;
     body+=outcome(item,"conditions")+outcome(item,"checks");
     if(item.kind==="task"){
-      const summary=`已重试 ${item.retries} / ${item.retry_limit} 次${item.retry_limit?" · 首次间隔 "+item.retry_seconds+" 秒":""}${item.replans?" · 已重排 "+item.replans+" 次":""}`;
+      const summary=`已重试 ${item.retries} / ${item.retry_limit} 次${item.retry_limit?" · 首次间隔 "+item.retry_seconds+" 游戏秒":""}${item.replans?" · 已重排 "+item.replans+" 次":""}`;
       body+=`<div class="agent-field"><span>失败处理</span><div>${item.failure_kind?esc(failures[item.failure_kind]||item.failure_kind)+" · ":""}${summary}${item.fallback?`<br>替代方案 · ${esc(item.fallback)}`:""}</div></div>`;
     }
     return body;
   }
-  A.agentFlow={fields,policy,connect,collect,details};
+  A.agentFlow={fields,policy,connect,collect,details,gameTimer,refreshTimers};
 })();
