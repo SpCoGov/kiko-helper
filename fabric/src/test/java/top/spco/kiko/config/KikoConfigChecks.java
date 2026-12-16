@@ -95,6 +95,7 @@ public final class KikoConfigChecks {
             KikoSettings.SPEC.correct(defaults);
             assert defaults.entrySet().stream().allMatch(entry -> entry.getComment() != null);
             assert KikoSettings.readValues(defaults).equals(new KikoSettings(false, null));
+            assert KikoSettings.readValues(defaults).events().equals(new EventSubscriptions(true, "below", 15));
             assert KikoSettings.Web.DEFAULT.enabled() && KikoSettings.Web.DEFAULT.host().equals("0.0.0.0")
                 && KikoSettings.Web.DEFAULT.port() == 9910 && KikoSettings.Web.DEFAULT.adminToken().isEmpty();
             var spawn = new KikoSettings.Spawn("minecraft:the_nether", -10.25, 74, 33.5, 81, -6);
@@ -115,9 +116,15 @@ public final class KikoConfigChecks {
             }
             var customWeb = new KikoSettings.Web(false, "127.0.0.1", 9090, "admin-secret-token-1234");
             assert !customWeb.toString().contains("admin-secret-token-1234");
-            var withWeb = new KikoSettings(true, spawn, customWeb);
+            var eventRules = new EventSubscriptions(false, "any", 7, List.of("execute_command"),
+                List.of("send_public_chat", "dispatch_workers"));
+            assert eventRules.update("attack_on", 0).update("hunger_below", 3).hungerDisabledTools()
+                .equals(List.of("dispatch_workers", "send_public_chat"));
+            assert eventRules.update("hunger_off", 0).attackDisabledTools().equals(List.of("execute_command"));
+            var withWeb = new KikoSettings(true, spawn, customWeb, eventRules);
             withWeb.writeValues(values);
             Files.writeString(path, KikoToml.format(values));
+            assert KikoSettings.SPEC.isCorrect(KikoToml.read(path));
             assert KikoSettings.readValues(KikoToml.read(path)).equals(withWeb);
             try {
                 new KikoSettings.Web(true, "0.0.0.0", 9910, "too-short");

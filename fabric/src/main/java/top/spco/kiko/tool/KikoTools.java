@@ -15,6 +15,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -144,6 +145,7 @@ public final class KikoTools implements AutoCloseable {
 
     private final Connection database;
     private final Map<String, Registered> tools = new LinkedHashMap<>();
+    private final Set<String> disabledTools = new HashSet<>();
     private final Set<Toolset> unlockedToolsets = EnumSet.noneOf(Toolset.class);
 
     public KikoTools(Path memoryPath, KikoAiConfig config, LiveTool live) throws SQLException, IOException {
@@ -201,6 +203,15 @@ public final class KikoTools implements AutoCloseable {
             refreshToolsetLoader();
             return;
         }
+        register("manage_event_subscriptions", "管理麦泽事件订阅",
+            "查看或修改麦泽本体与服内玩家共享的持久订阅。status 查询，attack_on/attack_off 开关被攻击通知，"
+                + "hunger_any 每次 foodLevel 下降都通知，hunger_below 只在从阈值或以上降至低于阈值时通知，"
+                + "hunger_off 关闭饥饿通知。只改所选事件。默认开启被攻击，饥饿度低于 15 时通知。",
+            Map.of("action", schema(Map.of("type", "string", "enum", List.of(
+                    "status", "attack_on", "attack_off", "hunger_any", "hunger_below", "hunger_off"))),
+                "threshold", schema(Map.of("type", "integer", "minimum", 0, "maximum", 20,
+                    "description", "hunger_below 填 1–20，其余操作填 0。"))),
+            args -> live.run("manage_event_subscriptions", args));
         KikoWarehouseToolDefs.registerAdminTools(this, config, live, name, integer, aliasArray, regionArray);
         refreshToolsetLoader();
     }
@@ -212,6 +223,31 @@ public final class KikoTools implements AutoCloseable {
     public static KikoTools forExternalCaller(Path memoryPath, KikoAiConfig config, LiveTool live,
                                               SkillCatalog skills) throws SQLException {
         return new KikoTools(memoryPath, config, live, Role.EXTERNAL_PRIMARY, skills, "Kiko", true);
+    }
+
+    /** 事件沿用主代理工具集，另提供自主发言。最终任务记录与公屏消息分离。 */
+    public static KikoTools forWorldEvents(Path memoryPath, KikoAiConfig config, LiveTool live,
+                                          SkillCatalog skills, Set<String> disabled) throws SQLException {
+        var view = new KikoTools(memoryPath, config, live, Role.PRIMARY, skills, "Kiko", false);
+        view.disableTools(disabled);
+        view.register("get_kiko_status", "查看麦泽状态", "核对自己当前的生命值、饥饿度、位置及游戏模式。",
+            Map.of(), args -> live.run("get_player_info", schema(Map.of("name", "Kiko"))));
+        view.register("send_public_chat", "在公屏发言",
+            "以麦泽身份向全服玩家说话。是否开口由你根据情境决定。只写你要说的话，不加前缀。",
+            Map.of("message", schema(Map.of("type", "string", "maxLength", 256))), args ->
+                args.get("message").getAsString().isBlank() ? error("消息不能为空。") : live.run("send_public_chat", args));
+        return view;
+    }
+
+    /** 已注册和后续动态挂载的工具都受同一份限制，扩展工具目录也只列出可用工具。 */
+    public synchronized void disableTools(Set<String> names) {
+        if (!disabledTools.addAll(names)) return;
+        tools.keySet().removeAll(disabledTools);
+        refreshToolsetLoader();
+    }
+
+    public synchronized boolean isDisabled(String name) {
+        return disabledTools.contains(name);
     }
 
     public static KikoTools forWorker(Path memoryPath, KikoAiConfig config, LiveTool live,
@@ -253,6 +289,7 @@ public final class KikoTools implements AutoCloseable {
 
     synchronized void register(String name, String activity, String description,
                                Map<String, JsonObject> fields, ToolAction action) {
+        if (disabledTools.contains(name)) return;
         JsonObject parameters = schema(Map.of(
             "type", "object", "properties", fields, "required", fields.keySet(), "additionalProperties", false
         ));
@@ -382,6 +419,7 @@ public final class KikoTools implements AutoCloseable {
     public Object call(String name, String arguments, KikoJob<?> job) throws InterruptedException {
         Registered tool;
         synchronized (this) {
+            if (disabledTools.contains(name)) return error("当前事件已禁用该工具。");
             tool = tools.get(name);
         }
         if (tool == null) return error("该工具未注册。");

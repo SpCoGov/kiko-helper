@@ -3,6 +3,7 @@ package top.spco.kiko;
 import top.spco.kiko.ai.KikoWorkers;
 import top.spco.kiko.config.KikoAiConfig;
 import top.spco.kiko.config.KikoSettings;
+import top.spco.kiko.config.EventSubscriptions;
 import top.spco.kiko.config.KikoStorage;
 import top.spco.kiko.config.KikoTelemetry;
 import top.spco.kiko.session.KikoConversations;
@@ -81,12 +82,11 @@ public final class KikoService {
         }
     }
 
-    private KikoSettings.Web latestWeb() {
+    private KikoSettings latestSettings() {
         try {
-            return KikoSettings.load().web();
+            return KikoSettings.load();
         } catch (IOException | RuntimeException ignored) {
-            var current = settings;
-            return current != null ? current.web() : KikoSettings.Web.DEFAULT;
+            return settings;
         }
     }
 
@@ -103,6 +103,19 @@ public final class KikoService {
     }
 
     public boolean enabled() { return settings != null && settings.enabled(); }
+
+    public EventSubscriptions subscriptions() {
+        return settings.events();
+    }
+
+    public EventSubscriptions configureEvents(String action, int threshold) throws IOException {
+        if (settings == null) throw new IOException("麦泽服务配置尚未就绪，请检查服务端日志。");
+        var current = latestSettings();
+        var next = current.events().update(action, threshold);
+        if (!next.equals(current.events()))
+            save(new KikoSettings(current.enabled(), current.spawn(), current.web(), next));
+        return next;
+    }
 
     private boolean ensurePlayer(MinecraftServer server, boolean respawnNow) throws IOException {
         var player = KikoPlayer.online(server);
@@ -273,7 +286,10 @@ public final class KikoService {
         if (settings == null) return fail(source, "世界或麦泽配置尚未就绪，请检查服务端日志。");
         var server = source.getServer();
         try {
-            if (enabled != enabled()) save(new KikoSettings(enabled, settings.spawn(), latestWeb()));
+            if (enabled != enabled()) {
+                var current = latestSettings();
+                save(new KikoSettings(enabled, current.spawn(), current.web(), current.events()));
+            }
             boolean spawned = enabled && ensurePlayer(server, true);
             if (!enabled) stopFakePlayer(server);
             KikoMessages.send(source, !enabled ? KikoMessages.info("麦泽服务已停用。")
@@ -301,7 +317,8 @@ public final class KikoService {
         try {
             var spawn = new KikoSettings.Spawn(source.getLevel().dimension().identifier().toString(),
                 pos.x, pos.y, pos.z, rotation.y, rotation.x);
-            save(new KikoSettings(enabled(), spawn, latestWeb()));
+            var current = latestSettings();
+            save(new KikoSettings(current.enabled(), spawn, current.web(), current.events()));
             String coords = String.format(Locale.ROOT, "(%.1f, %.1f, %.1f)", pos.x, pos.y, pos.z);
             KikoMessages.send(source, KikoMessages.success("已设置 Kiko 下次生成位置：")
                 .append(KikoMessages.styled(spawn.dimension() + " " + coords, KikoMessages.SKY)));

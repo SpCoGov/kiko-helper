@@ -9,6 +9,7 @@ import com.google.gson.JsonObject;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
@@ -33,6 +34,12 @@ public final class KikoResearch {
     public static List<String> run(JsonObject args, String model, KikoAiConfig config, KikoTools.LiveTool live, SkillCatalog catalog,
                                    Path memory, OpenAi.Transport transport, KikoTelemetry telemetry)
         throws Exception {
+        return run(args, model, config, live, catalog, memory, transport, telemetry, Set.of());
+    }
+
+    public static List<String> run(JsonObject args, String model, KikoAiConfig config, KikoTools.LiveTool live, SkillCatalog catalog,
+                                   Path memory, OpenAi.Transport transport, KikoTelemetry telemetry, Set<String> disabledTools)
+        throws Exception {
         List<String> configured = config.subagentModels();
         var subTelemetry = telemetry == null ? null : telemetry.withSource("subagent");
         try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -46,6 +53,7 @@ public final class KikoResearch {
                     String query = queries.get(i);
                     futures.add(pool.submit(() -> {
                         try (var tools = new KikoTools(memory, null, live, false, catalog)) {
+                            tools.disableTools(disabledTools);
                             return KikoAgent.run(query, selected, config, tools, transport, new JsonArray(),
                                 null, false, subTelemetry);
                         }

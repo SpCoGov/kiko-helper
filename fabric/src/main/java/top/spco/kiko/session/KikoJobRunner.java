@@ -79,7 +79,15 @@ final class KikoJobRunner {
                             execution.finish("skipped");
                             return Map.of("skipped", "本次请求已提交过这条命令，或玩家刚刚更新了要求。");
                         }
-                        Object response = KikoFabric.worldTool(source, name, args);
+                        Object response = switch (name) {
+                            case "manage_event_subscriptions" -> conv.eventTool(args);
+                            case "send_public_chat" -> {
+                                String message = args.get("message").getAsString().strip();
+                                conv.sayPublic(server, message);
+                                yield Map.of("status", "queued", "message", message);
+                            }
+                            default -> KikoFabric.worldTool(source, name, args);
+                        };
                         execution.finish(response instanceof CompletableFuture<?>
                             ? "completed"
                             : KikoTelemetry.classifyToolResult(response));
@@ -128,7 +136,9 @@ final class KikoJobRunner {
                         result = "已将对话 #" + chat.id() + " 的 " + pending + " 轮新增记录写入摘要，完整原文仍可查阅。";
                         if (config.historyTurns() == 0) result += " 当前 historyTurns=0，后续提问不会携带历史。";
                     }
-                } else try (var tools = externalCaller != null
+                } else try (var tools = job.kind == KikoJob.Kind.WORLD_EVENT
+                    ? KikoTools.forWorldEvents(memory, config, live, jobCatalogRef.get(), job.disabledTools)
+                    : externalCaller != null
                     ? KikoTools.forExternalCaller(memory, config, live, jobCatalogRef.get())
                     : new KikoTools(memory, config, live, true, jobCatalogRef.get())) {
                     tools.enableChatReading((ignored, args) -> reader.readChat(
@@ -140,7 +150,8 @@ final class KikoJobRunner {
                                 conv.runningJob(owner) == job, owner, callerName, tools, toolName, args, jobCatalogRef)).get());
                     }
                     tools.enableResearch((ignored, args) ->
-                        KikoResearch.run(args, job.model, config, live, jobCatalogRef.get(), memory, baseTransport, job.telemetry));
+                        KikoResearch.run(args, job.model, config, live, jobCatalogRef.get(), memory, baseTransport,
+                            job.telemetry, job.disabledTools));
                     if (!inspect && config.maxWorkers() > 0) {
                         tools.enableWorkers(config.maxWorkers(), (ignored, args) ->
                             KikoWorkers.run(args, source, job, job.model, config, jobCatalogRef.get(), memory,
@@ -206,7 +217,7 @@ final class KikoJobRunner {
         var saveStep = job.telemetry.beginStep("保存任务结果", "等待服务器调度及 SQLite 写入");
         try {
             server.submit(() -> {
-                if (conv.runningJob(owner) != job || (completed && job.control != null)) {
+                if (conv.runningJob(owner) != job || (completed && job.control != null && job.kind != KikoJob.Kind.WORLD_EVENT)) {
                     return CompletableFuture.<Void>completedFuture(null);
                 }
                 if (!completed && job.registration == null) conv.recordQuestion(owner, job);
@@ -249,6 +260,10 @@ final class KikoJobRunner {
         }
         try {
             conv.invalidateSidebarHistory(owner);
+            if (job.kind == KikoJob.Kind.WORLD_EVENT && job.control == null) {
+                if (!completed || !persisted) conv.eventFailed(server);
+                return;
+            }
             if (!persisted) {
                 KikoMessages.send(source, KikoMessages.error("对话写入失败，已停止你的队列。"));
                 return;

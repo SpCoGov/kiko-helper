@@ -28,6 +28,9 @@
     get_player_info: "查询玩家状态与位置",
     get_player_inventory: "读取玩家背包",
     get_kiko_inventory: "读取麦泽自身背包",
+    get_kiko_status: "查看麦泽状态",
+    send_public_chat: "在公屏发言",
+    manage_event_subscriptions: "管理麦泽事件订阅",
     manage_special_slot: "管理装备栏与副手",
     consume_item: "进食或饮用",
     kiko_fly_to: "鞘翅飞行",
@@ -244,6 +247,14 @@
         break;
       case "container_shulker_transfer":
         summary = `${obj.direction || ""} (${Array.isArray(obj.items) ? obj.items.length : 0} 项, slot ${obj.shulker_slot ?? ""})`;
+        break;
+      case "send_public_chat":
+        summary = obj.message || "";
+        break;
+      case "manage_event_subscriptions":
+        summary = {status: "查询订阅", attack_on: "开启被攻击通知", attack_off: "关闭被攻击通知",
+          hunger_any: "每次饥饿度下降都通知", hunger_off: "关闭饥饿通知",
+          hunger_below: `饥饿度降到 ${obj.threshold} 以下时通知`}[obj.action] || obj.action;
         break;
       case "kiko_fly_to":
         summary = `落点 (${obj.x}, ${obj.y}, ${obj.z}) · ${obj.max_rockets ? "最多 " + obj.max_rockets + " 次烟花助推" : "无动力滑翔"}`;

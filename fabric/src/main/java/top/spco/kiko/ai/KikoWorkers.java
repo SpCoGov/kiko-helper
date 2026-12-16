@@ -412,6 +412,7 @@ public final class KikoWorkers {
 
                         futures.add(pool.submit(() -> {
                             try (var workerTools = KikoTools.forWorker(memory, config, workerLive, catalog, spec.workerName(), externalRestricted)) {
+                                if (parentJob != null) workerTools.disableTools(parentJob.disabledTools);
                                 String reply = KikoAgent.run(workerPrompt, chosenModel, config, workerTools,
                                     transport, new JsonArray(), workerJob, false, subTelemetry);
                                 return new RawOutcome("completed", reply, workerJob.model);

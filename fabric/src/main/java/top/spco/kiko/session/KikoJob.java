@@ -33,7 +33,7 @@ import java.util.function.Consumer;
  * 世界工具异步等待以及任务异常中断时的已执行写操作回执汇总。
  */
 public final class KikoJob<C> {
-    public enum Kind { QUESTION, COMPACT, CONTEXT }
+    public enum Kind { QUESTION, COMPACT, CONTEXT, WORLD_EVENT }
 
     @FunctionalInterface
     public interface StartWork {
@@ -46,6 +46,7 @@ public final class KikoJob<C> {
     public final String prompt;
     public final Kind kind;
     public final boolean publicReply;
+    public final Set<String> disabledTools;
     public final long receivedAt;
     public final List<String> consumed = new ArrayList<>();
     public final KikoTelemetry telemetry = new KikoTelemetry("main");
@@ -87,11 +88,16 @@ public final class KikoJob<C> {
     }
 
     public KikoJob(String owner, String prompt, C source, Kind kind, boolean publicReply) {
-        this(owner, prompt, source, kind, publicReply, new PendingPromptQueue<>(), System.nanoTime());
+        this(owner, prompt, source, kind, publicReply, Set.of());
+    }
+
+    public KikoJob(String owner, String prompt, C source, Kind kind, boolean publicReply, Set<String> disabledTools) {
+        this(owner, prompt, source, kind, publicReply, new PendingPromptQueue<>(), System.nanoTime(), disabledTools);
     }
 
     private KikoJob(String owner, String prompt, C source, Kind kind, boolean publicReply,
-                    PendingPromptQueue<Request<C>> pending, long receivedAt) {
+                    PendingPromptQueue<Request<C>> pending, long receivedAt, Set<String> disabledTools) {
+        this.disabledTools = Set.copyOf(disabledTools);
         this.source = source;
         this.owner = owner;
         this.prompt = prompt;
@@ -394,6 +400,11 @@ public final class KikoJob<C> {
                     if (!singletons.containsKey(key)) orderedKeys.add(key);
                     singletons.put(key, (actorPrefix.isEmpty() ? "麦泽" : actorPrefix) + "步行至 " + pos);
                 }
+                case "manage_event_subscriptions" -> {
+                    if (out == null || arg == null || "status".equals(stringField(arg, "action"))) continue;
+                    String summary = stringField(out, "summary");
+                    if (!summary.isEmpty()) addEvent(orderedKeys, rawEvents, summary);
+                }
                 case "consume_item" -> {
                     if (!"consumed".equals(stringField(out, "status")) || !(out.get("before") instanceof JsonObject before)) continue;
                     String verb = "drink".equals(stringField(out, "action")) ? "喝下 " : "吃下 ";
@@ -618,10 +629,11 @@ public final class KikoJob<C> {
         // 任务刚结束瞬间抵达的晚到引导优先立项跟进，再执行后续独立待办。
         var late = steering.drainAndDeactivate(owner);
         if (!late.isEmpty()) {
-            return new KikoJob<>(owner, String.join("\n", late), source, Kind.QUESTION, publicReply, pending, System.nanoTime());
+            return new KikoJob<>(owner, String.join("\n", late), source, Kind.QUESTION, publicReply, pending, System.nanoTime(), disabledTools);
         }
         var next = pending.pollNext(owner);
-        return next == null ? null : new KikoJob<>(owner, next.text(), next.source(), next.kind(), next.publicReply(), pending, next.receivedAt());
+        return next == null ? null : new KikoJob<>(owner, next.text(), next.source(), next.kind(), next.publicReply(),
+            pending, next.receivedAt(), disabledTools);
     }
 
     public synchronized void discardPending() {

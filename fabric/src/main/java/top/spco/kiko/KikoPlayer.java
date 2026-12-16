@@ -39,6 +39,8 @@ import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.server.players.PlayerList;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.portal.TeleportTransition;
@@ -52,6 +54,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 
 /**
  * 麦泽本体与并行工作分身（{@code Kiko_*}）的服务端虚拟玩家实体。
@@ -74,6 +77,15 @@ public final class KikoPlayer extends ServerPlayer {
     private boolean formattingDisplayName;
     private Vec3 pendingMotion;
     private TeleportTransition respawnAt;
+    private BiConsumer<Attack, Entity> attackListener;
+    public record Attack(UUID attacker_uuid, String attacker_type, String attacker_name, float damage, String damage_type,
+                         float raw_damage, float health_lost, float absorption_lost,
+                         UUID direct_entity_uuid, String direct_entity_type) {}
+
+    public void onAttack(BiConsumer<Attack, Entity> listener) {
+        if (!worker) attackListener = listener;
+    }
+
     // 在原版伤害结算后、死亡保护或重生前取差值。护甲减免、无敌帧和完全格挡不会虚报伤害。
     @Override
     protected void actuallyHurt(ServerLevel level, DamageSource source, float amount) {
@@ -83,6 +95,15 @@ public final class KikoPlayer extends ServerPlayer {
         float lost = Math.max(0, health - getHealth());
         float absorbed = Math.max(0, absorption - getAbsorptionAmount());
         KikoElytra.recordDamage(this, source, lost + absorbed);
+        if (attackListener == null || amount <= 0 || !Float.isFinite(amount)) return;
+        var direct = source.getDirectEntity();
+        var attacker = source.getEntity() != null ? source.getEntity() : direct;
+        if (attacker == null || attacker == this) return;
+        if (lost + absorbed <= 0) return;
+        attackListener.accept(new Attack(attacker.getUUID(), EntityType.getKey(attacker.getType()).toString(),
+            attacker instanceof ServerPlayer player ? player.getGameProfile().name() : null,
+            lost + absorbed, source.typeHolder().getRegisteredName(), amount, lost, absorbed,
+            direct == null ? null : direct.getUUID(), direct == null ? null : EntityType.getKey(direct.getType()).toString()), attacker);
     }
 
     private KikoPlayer(MinecraftServer server, ServerLevel level, GameProfile profile,
@@ -201,7 +222,6 @@ public final class KikoPlayer extends ServerPlayer {
         var local = new net.minecraft.network.Connection(PacketFlow.SERVERBOUND);
         initPacketContext(local, server, profile);
         var player = new KikoPlayer(server, level, profile, ClientInformation.createDefault(), local, true);
-        player.setGameMode(GameType.SURVIVAL);
         player.resetFallDistance();
         player.setDeltaMovement(Vec3.ZERO);
         player.snapTo(pos.x, pos.y, pos.z, yaw, pitch);
@@ -237,6 +257,8 @@ public final class KikoPlayer extends ServerPlayer {
             if (!local.isConnected() || player.isRemoved()) {
                 throw new IOException(profile.name() + " 的入服连接被关闭，请检查服务端日志。");
             }
+            // 非生存服切换模式时会广播玩家信息，必须等 placeNewPlayer 建好 connection。
+            if (player.isWorker()) player.setGameMode(GameType.SURVIVAL);
             player.getEntityData().set(DATA_PLAYER_MODE_CUSTOMISATION, (byte) 0x7f);
             player.connection.handleAcceptPlayerLoad(new ServerboundPlayerLoadedPacket());
             player.connection.resetPosition();
@@ -275,8 +297,10 @@ public final class KikoPlayer extends ServerPlayer {
     }
 
     public KikoPlayer recreateForRespawn(ServerPlayer replacement) {
-        return new KikoPlayer(replacement.level().getServer(), replacement.level(), replacement.getGameProfile(),
+        var player = new KikoPlayer(replacement.level().getServer(), replacement.level(), replacement.getGameProfile(),
             replacement.clientInformation(), local, worker);
+        player.attackListener = attackListener;
+        return player;
     }
 
     public boolean hasSession() {

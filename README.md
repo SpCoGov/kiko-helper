@@ -139,7 +139,34 @@ OpenAI、Anthropic 或 Gemini 中转站的输入 Token 计数接口返回 404 �
 
 首次安装默认停用麦泽服务。管理员进服后可通过 `/kiko spawnpoint` 设置出生点，再执行 `/kiko start` 启用服务。
 
-Web 管理面板的监听参数同样位于 `service.toml`（修改监听地址或端口需重启服务端生效）：
+#### 世界事件
+
+麦泽本体可以接收被攻击和饥饿度变化通知。所有服内玩家与麦泽共用一份订阅，修改后立即保存到 `config/kiko/service.toml`，重启后保留。默认值如下。
+
+```toml
+event_attack = true
+event_hunger = "below"
+event_hunger_threshold = 15
+event_attack_disabled_tools = []
+event_hunger_disabled_tools = []
+```
+
+- **被攻击** 只在实体造成实际伤害时触发。通知包含攻击者 UUID（`attacker_uuid`）、实体类型（`attacker_type`）、玩家名（`attacker_name`，仅玩家）、实际损失的生命与吸收值之和（`damage`）和伤害类型（`damage_type`）。远程攻击优先记录发射者，同时保留直接命中的实体信息。摔落、饥饿等无攻击者伤害和完全格挡不会触发。
+- **饥饿度** 每个服务器刻末检查一次 `foodLevel`。默认从 15 或更高降到 15 以下时通知，恢复至 15 或更高后可再次触发。`any` 模式下，每次下降都会记录变化前后的数值。首次上线、重生、恢复饥饿度都不会产生下降通知。
+- **自主反应** 服务开启且模型可用时，通知唤起独立的模型任务，可能产生模型调用费用。麦泽可以选择行动、开口或保持安静。它通过 `send_public_chat` 以自己的身份向全服发言，经过原有聊天过滤流程。最终任务记录不会自动广播。
+- **事件工具** 默认开放服内主会话的全部可用工具，包括移动、读聊天记录、技能、分身和执行命令。继续遵守服务端功能开关、模型配置与 Kiko 自己的游戏权限。事件不自动带入玩家的对话上下文，使用本体时遵守现有排队机制。工作分身不会触发本体订阅。
+- **通知队列** 同一时间只运行一个事件任务，两批至少间隔 40 个服务器刻。两类事件的禁用列表不同时会分批处理，各自遵守本批启动时的设置。等待期间最多保留 64 条明细，溢出时优先淘汰最早的受击记录并报告省略数量。
+- **麦泽自主管理** 工具 `manage_event_subscriptions` 可查询或更改订阅。例如 `{"action":"hunger_below","threshold":12}`。其余操作 `status`、`attack_on`、`attack_off`、`hunger_any`、`hunger_off` 将 `threshold` 填为 0。每次只修改所选事件。
+
+各事件可以单独按工具 ID 禁用功能。比如要让麦泽被攻击时仍能说话，但不能执行命令或读取对话，饥饿时不主动发公屏，可以将上面的两行列表改为
+
+```toml
+event_attack_disabled_tools = ["execute_command", "read_chat"]
+event_hunger_disabled_tools = ["send_public_chat", "execute_command"]
+```
+
+空列表 `[]` 表示不额外禁用任何工具。名单同样作用于该事件派出的分身和调查子代理。禁用某个工具仅阻止调用该工具，例如需要同时限制通过命令发言时，应一并禁用 `execute_command`。普通玩家对话不受这些名单影响。`/kiko events` 和麦泽的订阅管理工具不会覆盖名单。
+
 
 ```toml
 web_enabled = true
@@ -170,6 +197,10 @@ web_admin_token = ""
 | `/kiko goto [fly或walk] route <节点列表> [particles]` | 依次前往各节点，省略移动方式时逐段自动判断。`path` 与 `route` 等效。`/kiko goto route 100 65 0 @3, 200 65 0 @2 true` 为整趟行程开启粒子。支持 `~` 相对坐标。 |
 | `/kiko goto stop` | 停止移动、后续点火和剩余路线，或取消排队中的指令。空中取消不会强制收翼。 |
 | `/kiko spawnpoint [x y z]` | 设置麦泽上线与死亡重生时的坐标及朝向（所有玩家可用）。 |
+| `/kiko events` | 查看麦泽当前的两项订阅。 |
+| `/kiko events attack on` / `off` | 开启或关闭被攻击通知。 |
+| `/kiko events hunger any` / `off` | 每次饥饿度下降都通知，或关闭饥饿度通知。 |
+| `/kiko events hunger below <1–20>` | 饥饿度降到指定值以下时通知。例如 `/kiko events hunger below 15`。 |
 | `/kiko <内容>` | 向麦泽发送消息或交办任务。 |
 | `/kiko steer <补充内容>` | 在任务执行中途补充条件或修正方向，下一轮直接并入当前任务。 |
 | `/kiko enqueue <内容>` | 将新任务加入个人待办队列（上限 16 条）。 |

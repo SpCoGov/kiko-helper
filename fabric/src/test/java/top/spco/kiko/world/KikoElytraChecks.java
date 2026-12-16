@@ -54,10 +54,14 @@ public final class KikoElytraChecks {
         try (var main = new KikoTools(memory, AI, live, true, skills);
              var worker = KikoTools.forWorker(memory, AI, live, skills, "Kiko_fly");
              var read = new KikoTools(memory, AI, live, false, skills);
-             var external = KikoTools.forExternalCaller(memory, AI, live, skills)) {
+             var external = KikoTools.forExternalCaller(memory, AI, live, skills);
+             var event = KikoTools.forWorldEvents(memory, AI, live, skills, Set.of());
+             var blocked = KikoTools.forWorldEvents(memory, AI, live, skills, Set.of(TOOL))) {
             assert result(main.call("load_skill", "{\"name\":\"elytra_flight\"}", job))
                 .getAsJsonArray("unlocked_toolsets").toString().contains("logistics_action");
-            for (var tools : List.of(main, worker)) {
+            event.call("load_skill", "{\"name\":\"elytra_flight\"}", job);
+            blocked.call("load_skill", "{\"name\":\"elytra_flight\"}", job);
+            for (var tools : List.of(main, worker, event)) {
                 assert tools.activeDefinitions(job).stream().anyMatch(d -> TOOL.equals(d.get("name").getAsString()));
                 assert result(tools.call(TOOL, args)).get("tool").getAsString().equals(TOOL);
                 assert result(tools.call(TOOL, args.replace(":60,", ":2000000,").replace(":1}", ":64}")))
@@ -66,7 +70,7 @@ public final class KikoElytraChecks {
                     assert result(tools.call(TOOL, args.replace(":1}", ":" + bad + "}"))).has("error");
                 }
             }
-            for (var tools : List.of(read, external)) {
+            for (var tools : List.of(read, external, blocked)) {
                 assert result(tools.call(TOOL, args)).has("error");
             }
         }

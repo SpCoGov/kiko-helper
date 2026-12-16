@@ -9,6 +9,7 @@ import top.spco.kiko.ai.KikoIntent;
 import top.spco.kiko.ai.KikoIntent.Action;
 import top.spco.kiko.ai.OpenAi;
 import top.spco.kiko.config.KikoAiConfig;
+import top.spco.kiko.config.EventSubscriptions;
 import top.spco.kiko.config.KikoTelemetry;
 import top.spco.kiko.tool.KikoTools;
 import top.spco.kiko.tool.McwWiki;
@@ -77,6 +78,8 @@ public final class KikoConversations {
     private final KikoSkillService skillService = new KikoSkillService(configFile.resolveSibling("skills"));
     private final KikoPlayerHud hud = new KikoPlayerHud(configFile, skillService, wiki);
     private final KikoEntityLease entityLease = new KikoEntityLease();
+    private final KikoWorldEvents events = new KikoWorldEvents();
+    private KikoPlayer observedPlayer;
     private final KikoService service;
 
     private KikoHistory history;
@@ -160,6 +163,7 @@ public final class KikoConversations {
     }
 
     public void cancelAll() {
+        resetEvents();
         for (String owner : List.copyOf(inboxes.keySet())) clearInbox(owner);
         for (String owner : List.copyOf(running.keySet())) disconnect(owner);
         entityLease.clearAll();
@@ -190,6 +194,7 @@ public final class KikoConversations {
     }
 
     public void playerJoined(ServerPlayer player) {
+        if (player instanceof KikoPlayer kiko && !kiko.isWorker() && service.enabled()) observe(kiko);
         hud.playerJoined(player);
     }
 
@@ -215,6 +220,7 @@ public final class KikoConversations {
         if (source == null) return "console";
         var external = KikoExternalBridge.lookup(source);
         if (external != null) return external.ownerKey();
+        if (source.getPlayer() instanceof KikoPlayer kiko && !kiko.isWorker()) return KikoWorldEvents.OWNER;
         return source.getEntity() == null ? "console" : source.getEntity().getUUID().toString();
     }
 
@@ -262,7 +268,92 @@ public final class KikoConversations {
     }
 
     public void tick(MinecraftServer server, boolean serviceEnabled) {
+        tickEvents(server, serviceEnabled);
         hud.tick(server, serviceEnabled, running, history);
+    }
+
+    private void observe(KikoPlayer kiko) {
+        observedPlayer = kiko;
+        events.configure(service.subscriptions());
+        events.baseline(kiko.getFoodData().getFoodLevel());
+        kiko.onAttack((attack, attacker) -> {
+            if (!service.enabled()) return;
+            events.configure(service.subscriptions());
+            events.attacked(attack);
+        });
+    }
+
+    void eventFailed(MinecraftServer server) {
+        events.backoff(server.getTickCount());
+    }
+
+    private void resetEvents() {
+        if (observedPlayer != null) observedPlayer.onAttack(null);
+        observedPlayer = null;
+        events.reset();
+    }
+
+    private void tickEvents(MinecraftServer server, boolean enabled) {
+        var kiko = enabled ? KikoPlayer.online(server) : null;
+        if (kiko == null || !kiko.hasSession()) {
+            if (observedPlayer != null) resetEvents();
+            if (running.containsKey(KikoWorldEvents.OWNER)) disconnect(KikoWorldEvents.OWNER);
+            return;
+        }
+        if (kiko != observedPlayer) observe(kiko);
+        events.configure(service.subscriptions());
+        if (!kiko.isAlive()) return;
+        events.foodLevel(kiko.getFoodData().getFoodLevel());
+        if (running.containsKey(KikoWorldEvents.OWNER)) return;
+        long tick = server.getTickCount();
+        var batch = events.poll(tick);
+        if (batch == null) return;
+        try {
+            ensureHistory(server);
+            var job = new KikoJob<>(KikoWorldEvents.OWNER, batch.prompt(), kiko.createCommandSourceStack(),
+                KikoJob.Kind.WORLD_EVENT, false, batch.disabledTools());
+            if (startJob(KikoWorldEvents.OWNER, job) == 0) {
+                events.backoff(tick);
+                long now = System.currentTimeMillis();
+                writeHistory(historyPath(server), db -> {
+                    var chat = db.active(KikoWorldEvents.OWNER, "世界事件");
+                    long turn = db.begin(chat.id(), batch.prompt(), now);
+                    db.finish(turn, batch.prompt(), "无法启动事件任务，请检查模型配置和凭据。", "", "skipped", now);
+                }).exceptionally(failure -> {
+                    LOG.warn("保存未发送的世界事件失败", failure);
+                    return null;
+                });
+            }
+        } catch (SQLException | RuntimeException failure) {
+            events.backoff(tick);
+            LOG.warn("无法启动麦泽事件任务", failure);
+        }
+    }
+
+    private EventSubscriptions configureEvents(String action, int threshold) throws IOException {
+        var rules = service.configureEvents(action, threshold);
+        events.configure(rules);
+        return rules;
+    }
+
+    public int eventCommand(CommandSourceStack source, String action, int threshold) {
+        try {
+            var rules = configureEvents(action, threshold);
+            KikoMessages.send(source, KikoMessages.info(rules.describe()));
+            return 1;
+        } catch (IOException | IllegalArgumentException failure) {
+            KikoMessages.send(source, KikoMessages.error(failure.getMessage()));
+            return 0;
+        }
+    }
+
+    Object eventTool(JsonObject args) {
+        try {
+            var rules = configureEvents(args.get("action").getAsString(), args.get("threshold").getAsInt());
+            return Map.of("subscriptions", rules, "summary", rules.describe());
+        } catch (IOException | IllegalArgumentException failure) {
+            return Map.of("error", failure.getMessage());
+        }
     }
 
     public int toggleSidebar(CommandSourceStack source, boolean serviceEnabled) {
@@ -485,13 +576,16 @@ public final class KikoConversations {
         boolean compact = job.kind == KikoJob.Kind.COMPACT;
         boolean inspect = job.kind == KikoJob.Kind.CONTEXT;
         boolean question = job.kind == KikoJob.Kind.QUESTION;
+        boolean event = job.kind == KikoJob.Kind.WORLD_EVENT;
         KikoHistory.Chat chat;
         int pending;
         KikoAiConfig config;
         try {
             config = KikoAiConfig.load(configFile);
-            if (question) config.requireCredentials();
-            if (question || inspect) {
+            if (question || event) config.requireCredentials();
+            if (event) {
+                chat = null;
+            } else if (question || inspect) {
                 chat = !hasAutoIdleSession ? history.findActive(owner)
                     : history.inputChat(owner, config.conversationIdleMinutes(), job.receivedAt);
             } else {
@@ -500,6 +594,10 @@ public final class KikoConversations {
             pending = compact && chat != null ? history.counts(chat.id(), Long.MAX_VALUE).pending() : 0;
             if (pending > 0) config.requireCredentials();
         } catch (IOException invalid) {
+            if (event) {
+                LOG.warn("麦泽事件任务未启动，{}", invalid.getMessage());
+                return 0;
+            }
             String message = "任务未开始。" + invalid.getMessage();
             if (!job.queued().isEmpty()) message += " 后续待办已清空。";
             job.discardPending();
@@ -517,7 +615,7 @@ public final class KikoConversations {
         }
         var historyFile = historyPath(server);
         if (chat != null) job.chatId = chat.id();
-        if (question) {
+        if (question || event) {
             job.startWork = () -> {
                 try {
                     server.submit(() -> {
@@ -539,7 +637,10 @@ public final class KikoConversations {
             KikoJobRunner.executeJobWorker(this, owner, callerName, externalCaller, hasAutoIdleSession,
                 compact, inspect, question, chat, pending, config, model, server, historyFile, memory, jobCatalogRef, live, job));
         running.put(owner, job);
+        // 事件从派发时就可查看，保留 startWork 以允许首轮调用管理工具。
+        if (event) recordQuestion(owner, job);
         job.worker.start();
+        if (event) return 1;
         if (source.getPlayer() != null) hud.status(source, job, "已接到任务。");
         if (externalCaller == null) {
             if (question && !job.publicReply) {
@@ -554,13 +655,14 @@ public final class KikoConversations {
 
     CompletableFuture<Void> recordQuestion(String owner, KikoJob<CommandSourceStack> job) {
         if (job.registration != null) return job.registration;
-        String name = ownerName(job.source);
-        boolean autoIdle = job.source.getPlayer() != null || KikoExternalBridge.lookup(job.source) != null;
+        boolean event = job.kind == KikoJob.Kind.WORLD_EVENT;
+        String name = event ? "世界事件" : ownerName(job.source);
+        boolean autoIdle = !event && (job.source.getPlayer() != null || KikoExternalBridge.lookup(job.source) != null);
         boolean startNew = autoIdle && !history.hasRecentActivity(owner, job.config.conversationIdleMinutes(), job.receivedAt);
         if (autoIdle) history.playerActive(owner, job.receivedAt);
         hud.invalidateSidebarHistory(owner);
         job.registration = writeHistory(historyPath(job.source.getServer()), db -> {
-            if (job.cancelled) throw new CancellationException();
+            if (job.cancelled && !event) throw new CancellationException();
             if (startNew) db.select(owner, name, 0);
             var active = db.active(owner, name);
             long turn = db.begin(active.id(), job.prompt);

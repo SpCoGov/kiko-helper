@@ -171,7 +171,7 @@ final class KikoCommandRouter {
                 default -> throw new IllegalArgumentException("Unsupported Kiko action " + action);
             };
             String prompt = switch (kind) {
-                case QUESTION -> argument;
+                case QUESTION, WORLD_EVENT -> argument;
                 case COMPACT -> "压缩对话";
                 case CONTEXT -> "上下文详情";
             };

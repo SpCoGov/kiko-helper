@@ -122,6 +122,18 @@ public final class KikoFabric implements DedicatedServerModInitializer {
                 .then(Commands.literal("web")
                     .requires(source -> source.permissions().hasPermission(Permissions.COMMANDS_ADMIN))
                     .executes(context -> service.webInfo(context.getSource())))
+                .then(Commands.literal("events")
+                    .executes(context -> chats.eventCommand(context.getSource(), "status", 0))
+                    .then(Commands.literal("attack")
+                        .then(Commands.literal("on").executes(context -> chats.eventCommand(context.getSource(), "attack_on", 0)))
+                        .then(Commands.literal("off").executes(context -> chats.eventCommand(context.getSource(), "attack_off", 0))))
+                    .then(Commands.literal("hunger")
+                        .then(Commands.literal("off").executes(context -> chats.eventCommand(context.getSource(), "hunger_off", 0)))
+                        .then(Commands.literal("any").executes(context -> chats.eventCommand(context.getSource(), "hunger_any", 0)))
+                        .then(Commands.literal("below")
+                            .then(Commands.argument("threshold", IntegerArgumentType.integer(1, 20))
+                                .executes(context -> chats.eventCommand(context.getSource(), "hunger_below",
+                                    IntegerArgumentType.getInteger(context, "threshold")))))))
                 .then(Commands.literal("spawnpoint")
                     .executes(context -> service.setSpawn(context.getSource(), context.getSource().getPosition()))
                     .then(Commands.argument("pos", Vec3Argument.vec3(false)).executes(context ->

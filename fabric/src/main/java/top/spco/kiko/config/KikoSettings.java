@@ -15,12 +15,13 @@ import java.io.IOException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Properties;
 
 /**
  * 麦泽服务状态、出生点坐标与 Web 管理面板监听配置（{@code config/kiko/service.toml}）。
  */
-public record KikoSettings(boolean enabled, Spawn spawn, Web web) {
+public record KikoSettings(boolean enabled, Spawn spawn, Web web, EventSubscriptions events) {
     private static final String FILE_NAME = "kiko/service.toml";
     public static final Path PATH = Path.of(FILE_NAME);
     public static final int DEFAULT_WEB_PORT = 9910;
@@ -31,6 +32,11 @@ public record KikoSettings(boolean enabled, Spawn spawn, Web web) {
 
     public KikoSettings {
         if (web == null) web = Web.DEFAULT;
+        if (events == null) events = EventSubscriptions.DEFAULT;
+    }
+
+    public KikoSettings(boolean enabled, Spawn spawn, Web web) {
+        this(enabled, spawn, web, EventSubscriptions.DEFAULT);
     }
 
     public KikoSettings(boolean enabled, Spawn spawn) {
@@ -87,8 +93,19 @@ public record KikoSettings(boolean enabled, Spawn spawn, Web web) {
 
     private static ForgeConfigSpec buildSpec() {
         var builder = new ForgeConfigSpec.Builder();
-        builder.comment("设为 true 时服务器启动后自动启用 Kiko。/kiko start 和 /kiko stop 会更新此项。手动修改后重启生效。")
+        builder.comment("设为 true 时自动启用 Kiko。网页保存和 /kiko start、/kiko stop 都会更新此项。")
             .define("enabled", false);
+        builder.comment("麦泽本体受到实体攻击并实际受伤时通知麦泽。可用 /kiko events attack on|off 修改。")
+            .define("event_attack", EventSubscriptions.DEFAULT.attack());
+        builder.comment("饥饿度通知模式。any 每次下降，below 降至阈值以下，off 关闭。")
+            .define("event_hunger", EventSubscriptions.DEFAULT.hunger(),
+                value -> "any".equals(value) || "below".equals(value) || "off".equals(value));
+        builder.comment("below 模式的 foodLevel 阈值，范围 1 到 20。恢复到阈值后才会再次触发。")
+            .defineInRange("event_hunger_threshold", EventSubscriptions.DEFAULT.threshold(), 1, 20);
+        builder.comment("被攻击时禁用的工具 ID 列表，空列表默认全部开放。示例 [\"execute_command\", \"dispatch_workers\"]。")
+            .defineListAllowEmpty("event_attack_disabled_tools", List.<String>of(), KikoSettings::validToolName);
+        builder.comment("饥饿事件禁用的工具 ID 列表，空列表默认全部开放。示例 [\"send_public_chat\"]。")
+            .defineListAllowEmpty("event_hunger_disabled_tools", List.<String>of(), KikoSettings::validToolName);
         builder.comment("Kiko 上线和复活使用的维度 ID，例如 minecraft:overworld。留空使用世界出生点，填写时须同时设置下面五项，也可用 /kiko spawnpoint 自动填写。")
             .define("dimension", "");
         // 出生点五项参数未全部填齐时保持 NaN，避免读取不完整的坐标。
@@ -97,11 +114,11 @@ public record KikoSettings(boolean enabled, Spawn spawn, Web web) {
         builder.comment("出生点的 Z 坐标，可以填小数。nan 表示尚未设置。").define("z", Double.NaN, Number.class::isInstance);
         builder.comment("出生时的水平朝向，单位为度。nan 表示尚未设置。").define("yaw", Double.NaN, Number.class::isInstance);
         builder.comment("出生时的抬头或低头角度，单位为度。nan 表示尚未设置。").define("pitch", Double.NaN, Number.class::isInstance);
-        builder.comment("设为 true 时随服务端启动管理员网页管理面板，默认开启。修改后重启生效。")
+        builder.comment("设为 true 时运行管理员网页管理面板，默认开启。关闭后可在本文件重新启用。")
             .define("web_enabled", true);
-        builder.comment("网页管理面板监听的网卡地址，默认 0.0.0.0。修改后重启生效。")
+        builder.comment("网页管理面板监听的网卡地址，默认 0.0.0.0。修改后自动重新监听。")
             .define("web_host", "0.0.0.0", value -> value instanceof String host && !host.isBlank());
-        builder.comment("网页管理面板监听的 TCP 端口，范围为 1 到 65535，默认 9910。修改后重启生效。")
+        builder.comment("网页管理面板监听的 TCP 端口，范围为 1 到 65535，默认 9910。修改后自动重新监听。")
             .defineInRange("web_port", DEFAULT_WEB_PORT, 1, 65535);
         builder.comment("可选的网页管理面板固定访问密钥。留空时仅允许通过管理员命令 /kiko web 生成一次性登录码登录；填写时须为至少 16 位可见 ASCII 字符。")
             .define("web_admin_token", "", Web::validTokenValue);
@@ -159,12 +176,17 @@ public record KikoSettings(boolean enabled, Spawn spawn, Web web) {
         );
         boolean webEnabled = Boolean.TRUE.equals(values.getOrElse("web_enabled", true));
         String webHost = values.getOrElse("web_host", "0.0.0.0");
-        int webPort = portValue(values.getOrElse("web_port", DEFAULT_WEB_PORT));
+        int webPort = integer(values, "web_port", DEFAULT_WEB_PORT);
         String webToken = values.getOrElse("web_admin_token", "");
         if (webPort < 1 || webPort > 65535) {
             throw new IllegalArgumentException("网页监听端口必须在 1 到 65535 之间。");
         }
-        return new KikoSettings(enabled, spawn, new Web(webEnabled, webHost, webPort, webToken));
+        var defaults = EventSubscriptions.DEFAULT;
+        var events = new EventSubscriptions(values.getOrElse("event_attack", defaults.attack()),
+            values.getOrElse("event_hunger", defaults.hunger()),
+            integer(values, "event_hunger_threshold", defaults.threshold()),
+            disabledTools(values, "event_attack_disabled_tools"), disabledTools(values, "event_hunger_disabled_tools"));
+        return new KikoSettings(enabled, spawn, new Web(webEnabled, webHost, webPort, webToken), events);
     }
 
     public void save() throws IOException {
@@ -185,6 +207,11 @@ public record KikoSettings(boolean enabled, Spawn spawn, Web web) {
 
     public void writeValues(CommentedConfig values) {
         values.set("enabled", enabled);
+        values.set("event_attack", events.attack());
+        values.set("event_hunger", events.hunger());
+        values.set("event_hunger_threshold", events.threshold());
+        values.set("event_attack_disabled_tools", events.attackDisabledTools());
+        values.set("event_hunger_disabled_tools", events.hungerDisabledTools());
         values.set("dimension", spawn == null ? "" : spawn.dimension());
         values.set("x", spawn == null ? Double.NaN : spawn.x());
         values.set("y", spawn == null ? Double.NaN : spawn.y());
@@ -197,10 +224,22 @@ public record KikoSettings(boolean enabled, Spawn spawn, Web web) {
         values.set("web_admin_token", web.adminToken());
     }
 
-    private static int portValue(Object raw) {
+    private static boolean validToolName(Object value) {
+        return value instanceof String name && !name.isBlank();
+    }
+
+    private static List<String> disabledTools(UnmodifiableConfig values, String key) {
+        Object raw = values.getOrElse(key, List.of());
+        if (!(raw instanceof List<?> list) || !list.stream().allMatch(KikoSettings::validToolName))
+            throw new IllegalArgumentException(key + " 应为工具名称字符串列表。");
+        return list.stream().map(String.class::cast).toList();
+    }
+
+    private static int integer(UnmodifiableConfig values, String key, int fallback) {
+        Object raw = values.getOrElse(key, fallback);
         if (raw instanceof Integer n) return n;
         if (raw instanceof Long n && n >= Integer.MIN_VALUE && n <= Integer.MAX_VALUE) return n.intValue();
-        throw new IllegalArgumentException("web_port 必须为整数。");
+        throw new IllegalArgumentException(key + " 必须为整数。");
     }
 
     private static double coordinate(UnmodifiableConfig values, String name) {
