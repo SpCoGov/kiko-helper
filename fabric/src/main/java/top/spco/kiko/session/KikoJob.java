@@ -64,6 +64,7 @@ public final class KikoJob<C> {
 
     public volatile Thread worker;
     public volatile boolean cancelled;
+    private volatile boolean finishingOffline;
     public volatile StartWork startWork;
     public volatile Consumer<String> progressSink;
     public volatile KikoIntent control;
@@ -84,6 +85,17 @@ public final class KikoJob<C> {
     public volatile int modelRound;
     public volatile String activity = "正在读取对话";
     public volatile boolean searched;
+
+    /** 空服停机收尾时清空尚未开始的个人待办，保留正在执行的一轮。 */
+    void finishOffline() {
+        finishingOffline = true;
+        discardPending();
+    }
+
+    /** 离线收尾不再继承委托人原来的命令权限。 */
+    public boolean finishingOffline() {
+        return finishingOffline;
+    }
 
     public KikoJob(String owner, String prompt, C source) {
         this(owner, prompt, source, Kind.QUESTION, false);

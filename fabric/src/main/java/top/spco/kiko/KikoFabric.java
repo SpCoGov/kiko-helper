@@ -38,6 +38,7 @@ import com.mojang.brigadier.context.CommandContext;
 import net.fabricmc.api.DedicatedServerModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
@@ -69,12 +70,14 @@ import java.util.function.ToIntBiFunction;
 public final class KikoFabric implements DedicatedServerModInitializer {
     private final KikoService service = new KikoService();
     private final KikoConversations chats = new KikoConversations(service);
+    private final KikoAutoStop autoStop = new KikoAutoStop();
 
     @Override
     public void onInitializeServer() {
         chats.prepareConfig();
         service.prepareConfig("kiko_helper");
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+            autoStop.reset();
             chats.openAgent(server);
             service.open(server, chats);
             KikoExternalBridge.attach(server, chats);
@@ -84,8 +87,9 @@ public final class KikoFabric implements DedicatedServerModInitializer {
                 chats.publicMessage(sender.createCommandSourceStack(), message.signedContent());
         });
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> chats.playerJoined(handler.player));
-        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) ->
-            chats.playerDisconnected(handler.player));
+        // 网络断开回调可能来自 Netty 线程。玩家列表移除前在主线程判定最后一名真人并处理会话。
+        ServerPlayerEvents.LEAVE.register(player ->
+            chats.playerDisconnected(player, autoStop.finishCurrentTurn(player.level().getServer(), player)));
         ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> chats.forgetAttacker(entity.getUUID()));
         // 自然刷走的怪物没有死亡事件。跨维度或随区块卸载的生物仍可能回来。
         ServerEntityEvents.ENTITY_UNLOAD.register((entity, level) -> {
@@ -113,6 +117,7 @@ public final class KikoFabric implements DedicatedServerModInitializer {
             finishTick(server);
         });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            autoStop.reset();
             KikoExternalBridge.detach();
             chats.close();
             KikoCarpet.close();
@@ -144,6 +149,7 @@ public final class KikoFabric implements DedicatedServerModInitializer {
                 .then(Commands.literal("web")
                     .requires(source -> source.permissions().hasPermission(Permissions.COMMANDS_ADMIN))
                     .executes(context -> service.webInfo(context.getSource())))
+                .then(autoStop.command())
                 .then(killAuraCommand())
                 .then(Commands.literal("events")
                     .executes(context -> chats.eventCommand(context.getSource(), "status", 0))
@@ -276,10 +282,11 @@ public final class KikoFabric implements DedicatedServerModInitializer {
         ));
     }
 
-    /** 游戏时钟暂停时仍需处理到期任务和管理命令。 */
+    /** 游戏时钟暂停时仍需处理到期任务、管理命令和一次性停服。 */
     private void finishTick(MinecraftServer server) {
+        boolean draining = autoStop.tick(server, chats);
         if (!server.isRunning()) return;
-        chats.tick(server, service.enabled());
+        chats.tick(server, service.enabled(), draining);
         service.releaseIdlePlayer(server);
     }
 

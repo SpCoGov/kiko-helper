@@ -208,7 +208,7 @@ public final class KikoExternalBridge {
         String sub = parts[0].toLowerCase(Locale.ROOT);
         String rest = parts.length > 1 ? parts[1].strip() : "";
 
-        if (!"start".equals(sub) && !"stop".equals(sub) && !"web".equals(sub)
+        if (!"start".equals(sub) && !"stop".equals(sub) && !"autostop".equals(sub) && !"web".equals(sub)
             && !"goto".equals(sub) && !"spawnpoint".equals(sub) && !"scoreboard".equals(sub)
             && !chats.isServiceEnabled()) {
             KikoMessages.send(source, KikoMessages.error("麦泽服务已停用。管理员可用 /kiko start 启用。"));
@@ -225,7 +225,7 @@ public final class KikoExternalBridge {
                     KikoMessages.send(source, KikoMessages.error("仓库粒子展示仅限管理员在游戏内执行，外部聊天可使用 /kiko warehouse 查看列表。"));
                 }
             }
-            case "start", "stop", "web", "goto", "spawnpoint", "scoreboard" ->
+            case "start", "stop", "autostop", "web", "goto", "spawnpoint", "scoreboard" ->
                 KikoMessages.send(source, KikoMessages.error("/kiko " + sub + " 仅限在游戏内执行。"));
             case "skill" -> {
                 KikoIntent intent = parseSkillCommand(rest);

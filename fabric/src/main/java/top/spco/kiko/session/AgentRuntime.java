@@ -66,6 +66,11 @@ public final class AgentRuntime {
     public AgentStore store(){return store;}
     public String status(){return status;}
 
+    /** 只统计已经开始的步骤和只读采样，不为将来的定时任务延迟停服。 */
+    boolean hasActiveWork() {
+        return !active.isEmpty() || !probes.isEmpty();
+    }
+
     /** 普通世界查询可在麦泽离线时完成。只有实际执行和需要本体的现场核对会占用实体。 */
     boolean needsPlayer() {
         return !active.isEmpty() || pendingPlayer != null || !bodyProbes.isEmpty();
@@ -112,6 +117,15 @@ public final class AgentRuntime {
 
     /** 前台和分身的提取操作也要尊重后台预留。 */
     public static Object world(CommandSourceStack source,KikoPlayer actor,String name,JsonObject p) {
+        return world(null,source,actor,name,p);
+    }
+
+    /** 离线收尾阶段禁止代玩家执行命令，本体和分身均不能沿用离线前的管理员权限。 */
+    public static Object world(KikoJob<?> job, CommandSourceStack source, KikoPlayer actor, String name, JsonObject p) {
+        if (job != null && job.finishingOffline()) {
+            if ("execute_command".equals(name)) return Map.of("error","委托人已离线，不能继续代执行命令。");
+            source = source.withPermission(net.minecraft.server.permissions.PermissionSet.NO_PERMISSIONS);
+        }
         var board=ACTIVE.get(source.getServer());
         if(board!=null) {
             try{AgentMaterials.check(board.store,0,actor,name,p);}
@@ -259,9 +273,9 @@ public final class AgentRuntime {
         return "uncertain";
     }
 
-    void tick(MinecraftServer server,boolean enabled,boolean eventBusy) {
+    void tick(MinecraftServer server,boolean enabled,boolean eventBusy,boolean draining) {
         long tick=schedulerTick++;
-        if (pendingPlayer!=null && (pendingPlayer.isDone() || !enabled)) {
+        if (pendingPlayer!=null && (pendingPlayer.isDone() || !enabled || draining)) {
             pendingPlayer=null;
             nextPoll=tick;
         }
@@ -269,13 +283,14 @@ public final class AgentRuntime {
         nextPoll=tick+20;
         if(!enabled){status="服务已停用";return;}
         try{
-            pollConditions(server);
+            if(!draining)pollConditions(server);
             for(var w:List.copyOf(active.values())){
                 if(w.job.checkpointed)continue;
                 if(!store.renew(w.run) || (!w.offline && recipient(server,w.run.owner())==null))
                     interrupt(w,false);
                 else if(System.nanoTime()-w.started>TimeUnit.MINUTES.toNanos(10))interrupt(w,true);
             }
+            if(draining){status="已预约空服停机，等待当前任务结束";return;}
             if(eventBusy){status="优先处理世界事件";return;}
             if(active.size()>=2){status="两个后台步骤运行中";return;}
             var players=new HashSet<String>();

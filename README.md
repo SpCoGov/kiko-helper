@@ -41,7 +41,7 @@ Windows PowerShell：
 | 运行 Java 用例 | `./fabric/gradlew -p fabric test` |
 | 生成任务与记忆模块的 Javadoc 并检查注释和链接 | `./fabric/gradlew -p fabric agentJavadoc` |
 | 检查桌面和移动布局、跨页编辑、回答、记忆与聊天滚动 | `./fabric/gradlew -p fabric webChecks` |
-| 在新建的 Fabric 测试世界中验证容器预留、对话切换、按需上线 | `./fabric/gradlew -p fabric agentGameTest` |
+| 在新建的 Fabric 测试世界中验证容器预留、对话切换、按需上线与停服权限 | `./fabric/gradlew -p fabric agentGameTest` |
 | 构建并运行全部检查，包含 Javadoc 校验 | `./fabric/gradlew -p fabric build agentJavadoc -PwebChecks -PgameTests --rerun-tasks` |
 
 浏览器检查需要 Node.js、可通过 `require("playwright")` 加载的 Playwright，以及 Edge、Chrome 或 Chromium。游戏检查加载打包后的模组，使用本机模拟模型。每次在 `fabric/build/gametest/server-*/` 下新建独立世界，报告位于该目录的 `reports/agent.xml`。
@@ -170,6 +170,16 @@ OpenAI、Anthropic 或 Gemini 中转站的输入 Token 计数接口返回 404 �
 按需模式下，游戏、QQ 和 Discord 仍可发起任务。对话、到期且可执行的后台步骤、管理员寻路和需要本体的现场核对会唤醒麦泽。并发任务共用一个本体，最后一项工作和公屏回复完成后才下线。等待定时、玩家答复或前置任务时不需要常驻。空闲时侧栏和面板显示“待命（按需上线）”。
 
 同一次服务运行中，麦泽按需上线时会接着上次待命的位置继续。重启服务、调整出生点或原位置失效后使用配置的出生点。实体离线期间无法触发受击、饥饿事件，也不会执行杀戮光环。希望麦泽持续在场时请保留默认值。
+
+#### 一次性空服停机
+
+有原版 `/stop` 权限的管理员或控制台可执行 `/kiko autostop`。如果只剩 Carpet 假人、Fabric 假人、麦泽本体或工作分身，或者玩家列表已空，服务器会等当前工作结束，随后自动保存并停服。已经无人时也可直接预约。没有额外倒计时。
+
+- 执行 `/kiko autostop status` 可查询预约，`/kiko autostop off` 可取消。
+- 有真人在线或正在登录时不会停服。收尾期间有人重新加入，预约保留，等下次无人时再检查。
+- 预约期间，最后一名真人离线时，正在处理的普通对话会完成本轮并写入历史，未开始的个人待办会清空。离线后不会继续代玩家执行命令。长期任务和会话续接仍遵循各自的离线授权和在线要求。
+- 无人时不再领取新的后台步骤，不会等未来的定时任务。已保存的任务仍在存档中。
+- 预约只在本次服务器运行期间有效，重复开启只预约一次。重启后需重新执行命令。预约不写入配置，麦泽服务停用时也可用。
 
 #### 世界事件
 
@@ -325,11 +335,13 @@ Web 管理面板的「任务与记忆」有「待回答」和「定时与等待�
 
 ## 游戏内命令
 
-公屏消息包含 `麦泽` 或 `Kiko`（不区分大小写）即可触发对话并在公屏收到回复。使用 `/kiko` 系列命令（含 `/kiko <内容>` 与 `/kiko enqueue <内容>`）交互时，所有结果与状态均通过带彩色排版与点击交互的**私有系统消息**仅向命令执行者展示（后台任务实时进度同步显示在快捷栏上方 ActionBar）。服务启停、Web 登录码生成、`/kiko killaura`、`/kiko goto` 手动指派移动与 `/kiko warehouse show` 粒子展示仅限管理员。其余命令（含 `/kiko warehouse` 列表、`/kiko spawnpoint` 与 `/kiko skill`）对所有玩家开放。
+公屏消息包含 `麦泽` 或 `Kiko`（不区分大小写）即可触发对话并在公屏收到回复。使用 `/kiko` 系列命令（含 `/kiko <内容>` 与 `/kiko enqueue <内容>`）交互时，所有结果与状态均通过带彩色排版与点击交互的**私有系统消息**仅向命令执行者展示（后台任务实时进度同步显示在快捷栏上方 ActionBar）。服务启停、Web 登录码生成、`/kiko killaura`、`/kiko goto` 手动指派移动与 `/kiko warehouse show` 粒子展示仅限管理员。`/kiko autostop` 要求与原版 `/stop` 相同的权限。其余命令（含 `/kiko warehouse` 列表、`/kiko spawnpoint` 与 `/kiko skill`）对所有玩家开放。
 
 | 命令 | 说明 |
 | :--- | :--- |
 | `/kiko start` / `/kiko stop` | 启用或停用麦泽服务（仅管理员）。停用后麦泽下线并中断正在执行的任务。 |
+| `/kiko autostop` / `/kiko autostop on` | 预约一次空服停机，等待真人离线、当前工作结束后保存并停止整台服务器。重启后不再生效。 |
+| `/kiko autostop status` / `/kiko autostop off` | 查看或取消本次预约。所有 `autostop` 命令均需原版 `/stop` 权限。 |
 | `/kiko web` | 查看 Web 管理面板地址并生成一次性登录码（仅管理员）。 |
 | `/kiko killaura` | 查看杀戮光环的运行状态、规则和剩余时间。此命令及其子命令仅限管理员。 |
 | `/kiko killaura defense` | 持续开启主动防御。 |

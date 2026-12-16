@@ -3,11 +3,15 @@ package top.spco.kiko.session;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.fabricmc.api.DedicatedServerModInitializer;
+import net.fabricmc.fabric.api.entity.FakePlayer;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.network.DisconnectionDetails;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.permissions.PermissionSet;
 import net.minecraft.world.Container;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -20,6 +24,7 @@ import top.spco.kiko.KikoService;
 import top.spco.kiko.ai.KikoIntent;
 import top.spco.kiko.config.KikoSettings;
 import top.spco.kiko.web.KikoWebServer;
+import top.spco.kiko.world.KikoWorld;
 
 import java.util.List;
 import java.util.Map;
@@ -75,7 +80,7 @@ public final class AgentGameTest {
                 try (var model = new LoopbackModel(chats.configFile())) {
                     stock(model);
                     handoff(model);
-                    lifecycle(model);
+                    lifecycle(helper, model);
                 } catch (Throwable ex) {
                     ex.printStackTrace();
                     result.completeExceptionally(ex);
@@ -198,8 +203,64 @@ public final class AgentGameTest {
         until("C completed", () -> chats.runningJob("console") == null);
         System.out.println("PASS inbox · PROGRESS/STEER/CANCEL stayed with A · B unchanged · ASK completed");
     }
+
+    /** 用真实命令树和玩家列表核对权限、实体类型和真人在服时的停机保护。 */
+    private void players(GameTestHelper helper, LoopbackModel model) throws Exception {
+        var tester = onServer(() -> {
+            var console = server.createCommandSourceStack();
+            var dispatcher = server.getCommands().getDispatcher();
+            var node = dispatcher.getRoot().getChild("kiko").getChild("autostop");
+            check(node != null && node.canUse(console) && !node.canUse(console.withPermission(PermissionSet.NO_PERMISSIONS)),
+                "autostop must use the server stop permission");
+            check(!KikoWorld.isRealPlayer(bot), "Kiko counted as human");
+            check(!KikoWorld.isRealPlayer(FakePlayer.get(bot.level())), "Fabric fake counted as human");
+            var worker = KikoPlayer.spawnWorker(server, "Kiko_test", bot.level(), bot.position(), 0, 0);
+            try { check(!KikoWorld.isRealPlayer(worker), "worker counted as human"); }
+            finally { worker.leave(); }
+            var player = helper.makeMockServerPlayerInLevel();
+            check(KikoWorld.isRealPlayer(player) && server.getPlayerList().getPlayer(player.getUUID()) == player,
+                "ordinary server player must prevent shutdown");
+            dispatcher.execute("kiko autostop", console);
+            return player;
+        });
+        int start = onServer(server::getTickCount);
+        until("human holds autostop", () -> server.getTickCount() > start + 5);
+        String owner = tester.getUUID().toString();
+        var job = onServer(() -> {
+            var source = tester.createCommandSourceStack();
+            check(chats.message(source, "离线前发起的对话") == 1, "start last turn");
+            check(chats.accept(source, KikoIntent.Action.ASK, "不要继续的待办", 0) == 1, "queue last turn");
+            return chats.runningJob(owner);
+        });
+        var answer = model.chat("last player");
+        int departed = onServer(() -> {
+            tester.connection.onDisconnect(new DisconnectionDetails(Component.literal("test logout")));
+            check(server.getPlayerList().getPlayer(tester.getUUID()) == null, "last player did not leave");
+            check(job.finishingOffline() && job.queued().isEmpty() && chats.hasActiveWork(), "lost current turn on disconnect");
+            var blocked = AgentRuntime.world(job, job.source, bot, "execute_command", args("command:'list'"));
+            check(blocked instanceof Map<?,?> m && m.containsKey("error"), "retained offline command rights");
+            return server.getTickCount();
+        });
+        until("finish current turn before shutdown", () -> server.getTickCount() > departed + 5);
+        var rejoined = onServer(helper::makeMockServerPlayerInLevel);
+        answer.reply("已经保存最后一轮");
+        until("save last turn", () -> chats.runningJob(owner) == null);
+        onServer(() -> {
+            var dispatcher = server.getCommands().getDispatcher();
+            dispatcher.execute("kiko autostop status", server.createCommandSourceStack());
+            dispatcher.execute("kiko autostop off", server.createCommandSourceStack());
+            check(chats.ensureHistory(server).transcript(job.chatId, 1).contains("已经保存最后一轮"), "missing last answer");
+            rejoined.connection.onDisconnect(new DisconnectionDetails(Component.literal("test complete")));
+            check(server.isRunning(), "server stopped with a human online");
+            return null;
+        });
+        System.out.println("PASS autostop permission, human remains online, Kiko, worker and Fabric fake excluded");
+        System.out.println("PASS last disconnect · persisted current turn, blocked commands, discarded backlog, rejoin and cancel");
+    }
+
     /** 使用 Web 的真实保存路径切换配置，空闲、按需上线和常驻模式均在同一个服务实例内验证。 */
-    private void lifecycle(LoopbackModel model) throws Exception {
+    private void lifecycle(GameTestHelper helper, LoopbackModel model) throws Exception {
+        players(helper, model);
         var backendFactory = KikoService.class.getDeclaredMethod("createWebBackend", MinecraftServer.class, KikoConversations.class);
         backendFactory.setAccessible(true);
         var backend = (KikoWebServer.Backend) backendFactory.invoke(chats.service(), server, chats);
@@ -226,11 +287,11 @@ public final class AgentGameTest {
         var back = model.chat("parallel background");
         front.reply("前台已完成");
         until("foreground finished", () -> chats.runningJob("console") == null);
-        check(onServer(() -> first == KikoPlayer.online(server) && chats.needsPlayer()),
+        check(onServer(() -> first == KikoPlayer.online(server) && chats.hasActiveWork()),
             "first completed job released another job's player");
         String checkpoint = args("state:'paused',progress:'已核对',done:0,seconds:0,lesson:''").toString();
         back.call("pause_parallel", "task_checkpoint", checkpoint);
-        until("idle after both jobs", () -> !chats.needsPlayer() && KikoPlayer.online(server) == null);
+        until("idle after both jobs", () -> !chats.hasActiveWork() && KikoPlayer.online(server) == null);
         check(str(db.call(actor,"task",query), "state").equals("paused"), "paused job must stay paused");
         var later = db.call(actor, "create", args("title:'唤醒检查',goal:'后台唤醒',acceptance:'清点',offline:true,seconds:2"));
         check(str(later, "state").equals("waiting"), "timer was not waiting");
@@ -246,7 +307,7 @@ public final class AgentGameTest {
             return null;
         });
         wake.call("pause_wake", "task_checkpoint", checkpoint);
-        until("idle after timed task", () -> !chats.needsPlayer() && KikoPlayer.online(server) == null);
+        until("idle after timed task", () -> !chats.hasActiveWork() && KikoPlayer.online(server) == null);
         idleChecks();
         check(backend.saveServiceSettings(lazy, initial) == null, "restore permanent mode");
         until("permanent mode online", () -> KikoPlayer.online(server) != null);

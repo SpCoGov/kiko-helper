@@ -116,6 +116,15 @@ public final class KikoConversations {
         return false;
     }
 
+    /**
+     * 一次性停服只等当前已接收的工作。单独保存在数据库中的等待、待答和定时任务不占用服务器。
+     * @return 仍有会话、消息分流、现场采样、后台执行、移动或公屏回复在处理
+     */
+    public boolean hasActiveWork() {
+        return !running.isEmpty() || !inboxes.isEmpty() || entityLease.inUse() || hud.hasPendingReplies()
+            || (agent != null && agent.hasActiveWork());
+    }
+
     KikoService service() {
         return service;
     }
@@ -230,10 +239,23 @@ public final class KikoConversations {
         if(!(player instanceof KikoPlayer))AgentInteractions.remind(this,player.createCommandSourceStack());
     }
 
-    public void playerDisconnected(ServerPlayer player) {
+    /**
+     * 正常断线取消会话。已预约空服停机时，仅允许最后一名玩家当前的普通对话收尾。
+     * 已入库的会话续接仍使用原有在线要求，不能靠停服命令追加离线授权。
+     *
+     * @param player 正在断线的玩家
+     * @param finishCurrentTurn 是否等待当前这一轮完成
+     */
+    public void playerDisconnected(ServerPlayer player, boolean finishCurrentTurn) {
         if (player instanceof KikoPlayer) return;
         String owner = player.getUUID().toString();
-        disconnect(owner);
+        clearInbox(owner);
+        var current = running.get(owner);
+        if (finishCurrentTurn && current != null && current.kind == KikoJob.Kind.QUESTION && current.continuation == null) {
+            current.finishOffline();
+        } else {
+            cancelJob(owner);
+        }
         if (history != null) history.playerLeft(owner);
         hud.playerDisconnected(owner);
     }
@@ -305,10 +327,10 @@ public final class KikoConversations {
         hud.invalidateConfig();
     }
 
-    public void tick(MinecraftServer server, boolean serviceEnabled) {
+    public void tick(MinecraftServer server, boolean serviceEnabled, boolean draining) {
         if (serviceEnabled) aura.tick(KikoPlayer.online(server));
-        tickEvents(server, serviceEnabled);
-        if (agent != null) agent.tick(server, serviceEnabled, running.containsKey(KikoWorldEvents.OWNER));
+        if (!draining) tickEvents(server, serviceEnabled);
+        if (agent != null) agent.tick(server, serviceEnabled, running.containsKey(KikoWorldEvents.OWNER), draining);
         hud.tick(server, serviceEnabled, running, history);
     }
 
@@ -692,7 +714,7 @@ public final class KikoConversations {
         var server = source.getServer();
         if (question) {
             job.progressSink = noteText -> server.execute(() -> {
-                if (running.get(owner) == job) hud.progressNote(source, job, noteText);
+                if (running.get(owner) == job && !job.finishingOffline()) hud.progressNote(source, job, noteText);
             });
         }
         var historyFile = historyPath(server);
@@ -744,7 +766,7 @@ public final class KikoConversations {
         String name = event ? "世界事件" : ownerName(job.source);
         boolean autoIdle = !event && job.continuation==null && (job.source.getPlayer() != null || KikoExternalBridge.lookup(job.source) != null);
         boolean startNew = autoIdle && !history.hasRecentActivity(owner, job.config.conversationIdleMinutes(), job.receivedAt);
-        if (autoIdle) history.playerActive(owner, job.receivedAt);
+        if (autoIdle && !job.finishingOffline()) history.playerActive(owner, job.receivedAt);
         hud.invalidateSidebarHistory(owner);
         job.registration = writeHistory(historyPath(job.source.getServer()), db -> {
             if (job.cancelled && !event) throw new CancellationException();

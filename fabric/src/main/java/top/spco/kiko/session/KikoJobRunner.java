@@ -89,7 +89,7 @@ final class KikoJobRunner {
                                 conv.sayPublic(server, message);
                                 yield Map.of("status", "queued", "message", message);
                             }
-                            default -> AgentRuntime.world(source, top.spco.kiko.KikoPlayer.online(server), name, args);
+                            default -> AgentRuntime.world(job, source, top.spco.kiko.KikoPlayer.online(server), name, args);
                         };
                         execution.finish(response instanceof CompletableFuture<?>
                             ? "completed"
@@ -199,7 +199,7 @@ final class KikoJobRunner {
                         OpenAi.Transport transport = req -> OpenAi.send(req, config, searching -> {
                             job.searchActivity(searching);
                             if (searching) server.execute(() -> {
-                                if (conv.runningJob(owner) == job) {
+                                if (conv.runningJob(owner) == job && !job.finishingOffline()) {
                                     conv.hud().status(source, job, "正在联网搜索", ChatFormatting.AQUA);
                                 }
                             });
@@ -272,6 +272,12 @@ final class KikoJobRunner {
         if(conv.agent()!=null)conv.agent().endChat(job,completed && persisted,answer);
         try {
             conv.invalidateSidebarHistory(owner);
+            // 保存已经完成。原玩家离线后不再运行会话管理动作，也不向旧连接投递私信。
+            if (job.finishingOffline() && (job.control != null || source.getPlayer() == null
+                || server.getPlayerList().getPlayer(source.getPlayer().getUUID()) == null)) {
+                if (conv.isServiceEnabled()) conv.continueQueued(owner, job);
+                return;
+            }
             if (job.kind == KikoJob.Kind.WORLD_EVENT && job.control == null) {
                 if (!completed || !persisted) conv.eventFailed(server);
                 return;
