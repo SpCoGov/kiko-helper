@@ -562,7 +562,8 @@ public final class KikoConversations {
      */
     private void readInbox(String owner, Inbox inbox) {
         Incoming next;
-        while ((next = inbox.messages.peek()) != null && running.get(owner) == null) {
+        // 只有到达时就没有目标的消息才是独立提问。分流排队期间可能已经切换了任务。
+        while ((next = inbox.messages.peek()) != null && next.target() == null) {
             inbox.messages.remove();
             accept(next.source(), Action.ASK, next.text(), 0, next.publicChat());
         }
@@ -571,11 +572,7 @@ public final class KikoConversations {
             return;
         }
         var message = next;
-        var target = running.get(owner);
-        if (target == null) {
-            inboxes.remove(owner, inbox);
-            return;
-        }
+        var target = message.target();
         var server = message.source().getServer();
         String progress = target.progress();
         inbox.worker = Thread.ofVirtual().start(() -> {
@@ -602,14 +599,13 @@ public final class KikoConversations {
                 if (failure != null) {
                     KikoMessages.send(message.source(), KikoMessages.error(failure));
                     if (message.source().getPlayer() != null) hud.status(message.source(), current, failure, ChatFormatting.RED);
-                } else if (current != target && (intent.action() == Action.CANCEL || intent.action() == Action.PROGRESS
-                    || intent.action() == Action.STEER && current != null)) {
+                } else if (current != target && targetsRunningJob(intent.action())) {
                     KikoMessages.send(message.source(), KikoMessages.warn("你发消息时的任务已经结束。"));
                 } else if (intent.action() == Action.CANCEL) {
                     cancelJob(owner);
                     refreshOwnerSidebarNow(server, owner);
                     KikoMessages.send(message.source(), KikoMessages.warn("已取消当前任务并清空待办。"));
-                } else if ((intent.action() == Action.STEER && current == null) || intent.action() == Action.ASK) {
+                } else if (intent.action() == Action.ASK) {
                     accept(message.source(), Action.ASK, message.text(), 0, message.publicChat());
                 } else {
                     accept(message.source(), intent.action(),
@@ -618,6 +614,10 @@ public final class KikoConversations {
                 if (inboxes.get(owner) == inbox) readInbox(owner, inbox);
             });
         });
+    }
+
+    static boolean targetsRunningJob(Action action) {
+        return action == Action.STEER || action == Action.CANCEL || action == Action.PROGRESS;
     }
 
     public int accept(CommandSourceStack source, Action action, String argument, long number) {

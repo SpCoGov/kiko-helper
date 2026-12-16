@@ -429,7 +429,7 @@ public final class KikoWorld {
     }
 
     /**
-     * 以提问者当前实时权限交集执行单条原版游戏命令（拦截控制字符与 `/kiko` 递归调用）。
+     * 以提问者当前实时权限交集执行单条原版游戏命令，拦截控制字符及对助手管理命令的直接调用。
      */
     public static Object execute(CommandSourceStack source, String command) {
         var player = source.getPlayer();
@@ -447,10 +447,8 @@ public final class KikoWorld {
         command = command.strip();
         if (command.isEmpty() || command.equals("/")) return Map.of("error", "请输入游戏命令。");
         String bare = command.startsWith("/") ? command.substring(1).stripLeading() : command;
-        if (bare.equalsIgnoreCase("kiko")
-            || bare.regionMatches(true, 0, "kiko ", 0, 5)
-            || bare.equalsIgnoreCase("kiko_helper:kiko")
-            || bare.regionMatches(true, 0, "kiko_helper:kiko ", 0, 17)) {
+        var root = bare.split(" ", 2)[0].toLowerCase(java.util.Locale.ROOT);
+        if (root.equals("kiko") || root.equals("kiko_helper:kiko")) {
             return Map.of("error", "不能通过 execute_command 递归调用 /kiko 命令。");
         }
 
