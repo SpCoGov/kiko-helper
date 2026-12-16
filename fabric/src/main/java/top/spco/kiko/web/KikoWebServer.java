@@ -60,6 +60,8 @@ public final class KikoWebServer implements AutoCloseable {
 
     public interface Backend {
         String adminToken();
+        default top.spco.kiko.session.AgentStore agentStore() { return null; }
+        default String agentStatus() { return ""; }
         Path configFile();
         default KikoSettings serviceSettings() { return null; }
         default String saveServiceSettings(KikoSettings expected, KikoSettings next) { return "尚未加载服务配置。"; }
@@ -254,6 +256,25 @@ public final class KikoWebServer implements AutoCloseable {
 
         Map<String, String> params = parseQuery(exchange.getRequestURI().getRawQuery());
         switch (path) {
+            case "/api/agent" -> {
+                if (!"POST".equals(method)) { sendJson(exchange,405,errorJson("请使用 POST。")); return; }
+                var body=readJsonBody(exchange);
+                if (body==null) return;
+                var agent=backend.agentStore();
+                if (agent==null) { sendJson(exchange,503,errorJson("存档任务库未就绪。")); return; }
+                try {
+                    var result=agent.call(top.spco.kiko.session.AgentStore.Actor.web(),textField(body,"action"),body);
+                    result.addProperty("scheduler",backend.agentStatus());
+                    sendJson(exchange,200,result);
+                } catch(top.spco.kiko.session.AgentStore.Conflict ex) {
+                    sendJson(exchange,409,errorJson(ex.getMessage()));
+                } catch(IllegalArgumentException ex) {
+                    sendJson(exchange,400,errorJson(ex.getMessage()));
+                } catch(java.sql.SQLException ex) {
+                    LOG.error("任务与记忆读写失败",ex);
+                    sendJson(exchange,500,errorJson("存档读写失败。"));
+                }
+            }
             case "/api/config/ai", "/api/config/service" -> handleConfig(exchange, method, path.endsWith("/ai"));
             case "/api/dashboard" -> {
                 if (!"GET".equals(method)) { sendJson(exchange, 405, errorJson("不支持的请求方法。")); return; }
@@ -416,11 +437,11 @@ public final class KikoWebServer implements AutoCloseable {
                 resource = "/web/index.html";
                 contentType = "text/html; charset=utf-8";
             }
-            case "/base.css", "/app.css", "/config.css", "/events.css" -> {
+            case "/base.css", "/app.css", "/config.css", "/events.css", "/agent.css" -> {
                 resource = "/web" + path;
                 contentType = "text/css; charset=utf-8";
             }
-            case "/core.js", "/tools.js", "/chats.js", "/panels.js", "/config.js", "/events.js", "/app.js" -> {
+            case "/core.js", "/tools.js", "/chats.js", "/panels.js", "/config.js", "/events.js", "/flow.js", "/agent.js", "/app.js" -> {
                 resource = "/web" + path;
                 contentType = "application/javascript; charset=utf-8";
             }

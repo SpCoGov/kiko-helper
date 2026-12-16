@@ -102,7 +102,9 @@ public final class KikoWebAdminChecks {
         String staticSecret = "admin-panel-secret-key-9999";
         var liveTimings = new KikoTelemetry("main");
         long[] liveTimingTurn = {0};
+        var agent = new top.spco.kiko.session.AgentStore(dir.resolve("agent-web.sqlite3"));
         var backend = new KikoWebServer.Backend() {
+            @Override public top.spco.kiko.session.AgentStore agentStore() { return agent; }
             private volatile KikoSettings settings = new KikoSettings(true, null,
                 new KikoSettings.Web(true, "127.0.0.1", 9910, staticSecret));
             @Override public KikoSettings serviceSettings() { return settings; }
@@ -141,7 +143,7 @@ public final class KikoWebAdminChecks {
             }
         };
 
-        try (var http = HttpClient.newHttpClient();
+        try (agent; var http = HttpClient.newHttpClient();
              var web = new KikoWebServer("127.0.0.1", 0, backend)) {
             String root = "http://127.0.0.1:" + web.address().getPort();
 
@@ -153,7 +155,7 @@ public final class KikoWebAdminChecks {
             assert htmlRes.headers().firstValue("Content-Security-Policy").orElse("").contains("script-src 'self'");
             assert htmlRes.body().contains("系统配置") && htmlRes.body().contains("世界事件");
             for (String asset : List.of("/base.css", "/app.css", "/config.css", "/core.js", "/tools.js", "/chats.js",
-                    "/panels.js", "/config.js", "/events.css", "/events.js", "/app.js")) {
+                    "/panels.js", "/config.js", "/events.css", "/events.js", "/flow.js", "/agent.js", "/agent.css", "/app.js")) {
                 assert http.send(HttpRequest.newBuilder(URI.create(root + asset)).GET().build(),
                     HttpResponse.BodyHandlers.ofString()).statusCode() == 200 : asset;
             }
@@ -185,6 +187,61 @@ public final class KikoWebAdminChecks {
             String setCookie = codeLogin.headers().firstValue("Set-Cookie").orElseThrow();
             assert setCookie.contains("HttpOnly") && setCookie.contains("SameSite=Strict");
             String cookiePair = setCookie.split(";", 2)[0];
+            var agentUri=URI.create(root+"/api/agent");
+            var body=HttpRequest.BodyPublishers.ofString("""
+                {"action":"create","title":"测试","goal":"任务","acceptance":"现场核对"}
+                """);
+            var agentUnauth=http.send(HttpRequest.newBuilder(agentUri).header("X-Kiko-Admin","1")
+                .header("Content-Type","application/json").POST(body).build(),HttpResponse.BodyHandlers.ofString());
+            assert agentUnauth.statusCode()==401;
+            var board=HttpRequest.newBuilder(agentUri).header("X-Kiko-Admin","1").header("Cookie",cookiePair)
+                .header("Content-Type","application/json");
+            var created=http.send(board.POST(body).build(),HttpResponse.BodyHandlers.ofString());
+            assert created.statusCode()==200 && json(created.body()).get("version").getAsInt()==1;
+            var pause=board.POST(HttpRequest.BodyPublishers.ofString("""
+                {"action":"pause","id":1,"version":1}
+                """)).build();
+            assert http.send(pause,HttpResponse.BodyHandlers.ofString()).statusCode()==200;
+            assert http.send(pause,HttpResponse.BodyHandlers.ofString()).statusCode()==409;
+            var timer=http.send(board.POST(HttpRequest.BodyPublishers.ofString("""
+                {"action":"create","title":"定时检查","goal":"复查库存","acceptance":"盘点","schedule":"daily","start_at":"20:00"}
+                """)).build(),HttpResponse.BodyHandlers.ofString());
+            assert timer.statusCode()==200 && json(timer.body()).get("wake").getAsLong()>System.currentTimeMillis()-1000;
+            var timers=http.send(board.POST(HttpRequest.BodyPublishers.ofString("""
+                {"action":"tasks","owner":"*","view":"timers"}
+                """)).build(),HttpResponse.BodyHandlers.ofString());
+            assert timers.statusCode()==200 && json(timers.body()).get("total").getAsInt()==1 && json(timers.body()).has("zone");
+            var changed=http.send(board.POST(HttpRequest.BodyPublishers.ofString("""
+                {"action":"reschedule","id":2,"version":1,"seconds":300}
+                """)).build(),HttpResponse.BodyHandlers.ofString());
+            assert changed.statusCode()==200 && json(changed.body()).get("schedule").getAsString().equals("daily");
+            var policy=http.send(board.POST(HttpRequest.BodyPublishers.ofString("""
+                {"action":"criteria","id":1,"version":2,"retry_limit":3,"retry_seconds":5,
+                 "checks":[{"type":"container","x":1,"y":64,"z":2,"item":"glass","value":640}]}
+                """)).build(),HttpResponse.BodyHandlers.ofString());
+            assert policy.statusCode()==200 && json(policy.body()).get("retry_limit").getAsInt()==3;
+            var condition=http.send(board.POST(HttpRequest.BodyPublishers.ofString("""
+                {"action":"condition","id":1,"version":3,"conditions":[{"type":"player_online","target":"Steve"}],
+                 "timeout_seconds":60,"wait_mode":"any"}
+                """)).build(),HttpResponse.BodyHandlers.ofString());
+            assert condition.statusCode()==200 && json(condition.body()).get("deadline").getAsLong()>System.currentTimeMillis();
+            var plan=board.POST(HttpRequest.BodyPublishers.ofString("""
+                {"action":"plan","id":1,"version":4,"nodes":[
+                  {"key":"stock","title":"查库存","goal":"查玻璃","acceptance":"给出读数"},
+                  {"key":"move","title":"补齐","goal":"补玻璃","acceptance":"实测满箱","depends_on":["stock"]}]}
+                """)).build();
+            var planned=http.send(plan,HttpResponse.BodyHandlers.ofString());
+            assert planned.statusCode()==200 && json(planned.body()).get("suspended_state").getAsString().equals("waiting_condition");
+            assert json(planned.body()).getAsJsonArray("children").get(1).getAsJsonObject().get("state").getAsString().equals("blocked");
+            assert http.send(plan,HttpResponse.BodyHandlers.ofString()).statusCode()==409;
+            var resumed=http.send(board.POST(HttpRequest.BodyPublishers.ofString("""
+                {"action":"resume","id":1,"version":5}
+                """)).build(),HttpResponse.BodyHandlers.ofString());
+            assert resumed.statusCode()==200 && json(resumed.body()).get("state").getAsString().equals("waiting_condition");
+            var savedMemory=http.send(board.POST(HttpRequest.BodyPublishers.ofString("""
+                {"action":"remember","scope":"self","topic":"测试","content":"先核对"}
+                """)).build(),HttpResponse.BodyHandlers.ofString());
+            assert savedMemory.statusCode()==200 && json(savedMemory.body()).get("content").getAsString().equals("先核对");
 
             var reuseCode = http.send(HttpRequest.newBuilder(URI.create(root + "/api/auth/login"))
                 .header("X-Kiko-Admin", "1")

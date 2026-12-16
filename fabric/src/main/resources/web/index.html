@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/app.css">
   <link rel="stylesheet" href="/config.css">
   <link rel="stylesheet" href="/events.css">
+  <link rel="stylesheet" href="/agent.css">
 </head>
 <body>
   <!-- 登录视图 -->
@@ -123,6 +124,7 @@
         总览与实时任务 <span id="live-count-pill" class="pill hidden">0</span>
       </button>
       <button type="button" data-tab="chats">所有用户对话</button>
+      <button type="button" data-tab="agent">任务与记忆</button>
       <button type="button" data-tab="events">世界事件</button>
       <button type="button" data-tab="tools">工具调用分析</button>
       <button type="button" data-tab="skills">技能目录与使用</button>
@@ -133,6 +135,39 @@
 
     <main class="main-content">
       <div id="global-toast" class="toast hidden"></div>
+      <section id="tab-agent" class="tab-pane hidden" aria-label="任务与记忆">
+        <div class="card agent-head">
+          <div class="agent-bar">
+            <div class="agent-segments">
+              <button type="button" data-board="tasks" aria-pressed="true">长期任务</button>
+              <button type="button" data-board="questions" aria-pressed="false">待回答 <span id="agent-pending"></span></button>
+              <button type="button" data-board="timers" aria-pressed="false">定时与等待</button>
+              <button type="button" data-board="memories" aria-pressed="false">长期记忆</button>
+            </div>
+            <span class="agent-muted" id="agent-status" role="status"></span>
+            <button id="agent-new" class="btn btn-primary btn-sm" type="button">新建任务</button>
+          </div>
+          <form class="agent-bar" id="agent-search">
+            <input class="text-input" type="search" id="agent-q" aria-label="搜索内容" maxlength="150" placeholder="搜索标题、目标、进度或编号 #42">
+            <input class="text-input" type="search" id="agent-owner" aria-label="指定用户" placeholder="用户名称、UUID 或平台账号">
+            <select class="select-input" id="agent-filter" aria-label="筛选范围"></select>
+            <button class="btn btn-secondary btn-sm">查询</button>
+            <button type="reset" class="btn btn-ghost btn-sm">重置</button>
+          </form>
+        </div>
+        <div id="agent-warning" class="agent-warning hidden" role="alert"></div>
+        <div class="agent-layout">
+          <div class="card agent-index">
+            <div class="agent-bar"><strong id="agent-count"></strong>
+              <button type="button" id="agent-prev" class="btn btn-ghost btn-xs">上一页</button>
+              <button type="button" id="agent-next" class="btn btn-ghost btn-xs">下一页</button>
+            </div>
+            <div id="agent-items"></div>
+          </div>
+          <div class="card" id="agent-detail"></div>
+        </div>
+        <dialog id="agent-dialog" aria-labelledby="agent-dialog-title"></dialog>
+      </section>
 
       <!-- Tab 1: 总览与实时任务 -->
       <section id="tab-overview" class="tab-pane">
@@ -458,6 +493,8 @@
   <script src="/panels.js"></script>
   <script src="/config.js"></script>
   <script src="/events.js"></script>
+  <script src="/flow.js"></script>
+  <script src="/agent.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

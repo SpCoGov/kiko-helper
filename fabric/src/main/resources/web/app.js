@@ -23,6 +23,7 @@
     state.authenticated = false;
     KikoAdmin.resetConfig();
     KikoAdmin.resetEvents();
+    KikoAdmin.resetAgent();
     syncViewportLock();
     stopAutoRefresh();
     $("app-view").classList.add("hidden");
@@ -56,6 +57,8 @@
         } else if (state.activeTab === "chats") {
           loadChats(false, true);
           if (state.selectedChatId > 0) loadChatDetail(state.selectedChatId, true);
+        } else if (state.activeTab === "agent") {
+          KikoAdmin.loadAgent(true);
         } else if (state.activeTab === "events") {
           KikoAdmin.loadEvents(true);
         } else if (state.activeTab === "skills") {
@@ -97,6 +100,8 @@
     if (state.activeTab === "chats") {
       await loadChats(resetChatOffset, false);
       if (state.selectedChatId > 0) await loadChatDetail(state.selectedChatId, false, resetChatOffset ? 0 : state.focusTurn);
+    } else if (state.activeTab === "agent") {
+      await KikoAdmin.loadAgent();
     } else if (state.activeTab === "events") {
       await KikoAdmin.loadEvents(false, resetChatOffset);
     } else if (state.activeTab === "skills") {
@@ -115,13 +120,15 @@
     document.querySelectorAll("#nav-tabs button").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.tab === tab);
     });
-    document.querySelector(".filter-bar").classList.toggle("hidden", tab === "config");
-    ["overview", "chats", "events", "tools", "skills", "quota", "storage", "config"].forEach((name) => {
+    document.querySelector(".filter-bar").classList.toggle("hidden", tab === "config" || tab === "agent");
+    ["overview", "chats", "agent", "events", "tools", "skills", "quota", "storage", "config"].forEach((name) => {
       $("tab-" + name).classList.toggle("hidden", name !== tab);
     });
     if (tab === "chats") {
       loadChats(false);
       if (state.selectedChatId > 0) loadChatDetail(state.selectedChatId, false, focusTurn);
+    } else if (tab === "agent") {
+      KikoAdmin.loadAgent();
     } else if (tab === "events") {
       KikoAdmin.loadEvents();
     } else if (tab === "tools" && state.toolFilter) {

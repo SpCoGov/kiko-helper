@@ -1,0 +1,112 @@
+.agent-bar,.agent-segments,.agent-pair { display:flex; align-items:center; flex-wrap:wrap; gap:10px }
+.agent-bar small,#tab-agent small,.agent-muted,.agent-snippet { font-size:13px; color:var(--text-muted); font-weight:400 }
+.agent-segments { background:var(--bg); padding:4px; border-radius:10px; gap:3px }
+.agent-segments button { cursor:pointer; background:none; border:0; color:var(--text-muted); padding:9px 17px; border-radius:7px; font-weight:600 }
+.agent-segments [aria-pressed=true] { background:var(--bg-hover); color:var(--accent) }
+#agent-pending:not(:empty) { display:inline-block; border-radius:14px; padding:1px 6px; color:var(--accent); background:var(--accent-soft); font-size:12px }
+.agent-badge[data-state=waiting_user] { background:var(--accent-soft); color:var(--accent) }
+.agent-question,.agent-wake { margin-bottom:16px; border:1px solid var(--border); background:var(--bg); border-radius:10px; padding:16px }
+.agent-question[data-active=true],.agent-wake { border-left:3px solid var(--accent) }
+.agent-wake { display:grid; gap:4px }
+.agent-wake strong { font-size:20px; font-variant-numeric:tabular-nums }
+.agent-wake span,.agent-question em { font-style:normal; color:var(--accent); font-size:13px }
+.agent-question .agent-bar { justify-content:space-between; margin-bottom:10px }
+.agent-question strong,.agent-question p { white-space:pre-wrap; overflow-wrap:anywhere }
+.agent-question ol { padding-left:1.6em; margin:6px 0 }
+.agent-question p { margin:8px 0 0; color:var(--green) }
+#agent-editor input:disabled { opacity:.45 }
+#agent-editor input[type=radio] { accent-color:var(--accent) }
+#agent-new,.agent-index .agent-bar strong { margin-right:0 }
+#agent-new { margin-left:auto }
+#agent-search { margin-top:16px }
+#agent-search input { flex:1 1 210px; min-width:0 }
+#agent-search select { width:auto }
+.agent-layout { display:grid; grid-template-columns:minmax(305px,32%) minmax(0,1fr); align-items:start; gap:20px }
+.agent-layout .card,.agent-bar>* { min-width:0; overflow-wrap:anywhere }
+.agent-layout .agent-index { padding:0; overflow:hidden }
+.agent-index>.agent-bar { padding:14px; gap:6px }
+#agent-count { margin-right:auto; font-size:13px }
+#agent-items { max-height:74vh; overflow:auto }
+.agent-item { display:grid; width:100%; gap:6px; padding:16px 18px; color:var(--text); background:transparent;
+  border:0; border-top:1px solid var(--border); cursor:pointer; text-align:left; font:inherit; overflow-wrap:anywhere }
+.agent-item:hover { background:var(--bg-hover) }
+.agent-item[aria-pressed=true] { background:var(--accent-soft); box-shadow:inset 3px 0 var(--accent) }
+.agent-item strong,.agent-snippet { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0 }
+.agent-badge { display:inline-flex; padding:3px 9px; border-radius:14px; font-size:12px; font-weight:600; background:var(--bg-hover); color:var(--text-muted) }
+.agent-badge:is([data-state=confirmed],[data-state=completed]) { background:var(--green-soft); color:#34d399 }
+.agent-badge:is([data-state=running],[data-state=queued]) { background:var(--cyan-soft); color:#67e8f9 }
+.agent-badge:is([data-state=candidate],[data-state=review],[data-state=waiting]) { background:var(--accent-soft); color:var(--accent) }
+.agent-badge[data-state=failed],.agent-warning { color:#fda4af; background:var(--red-soft) }
+.agent-warning,.agent-note { padding:12px 16px; border-radius:8px; line-height:1.6 }
+.agent-note { color:var(--accent); background:var(--accent-soft); margin:12px 0 }
+#agent-detail { line-height:1.65; scroll-margin-top:70px }
+#agent-detail h2 { margin:10px 0 2px; font-size:21px }
+#agent-detail h3 { margin:18px 0 8px; font-size:16px }
+.agent-actions { padding:17px 0; border-bottom:1px solid var(--border); margin-bottom:16px }
+.agent-field { display:grid; grid-template-columns:92px 1fr; margin-bottom:13px; font-size:14px; white-space:pre-wrap; overflow-wrap:anywhere }
+.agent-field span { color:var(--text-muted) }
+.agent-steps { background:var(--bg-elevated); border-radius:8px; padding:12px 18px; list-style:none; margin:10px 0 20px; font-size:14px }
+.agent-steps li { padding:3px 0 }
+.agent-steps .done { color:var(--green) }
+#agent-detail progress { height:8px; accent-color:var(--green) }
+.agent-log { font-size:14px; padding:13px 0; border-top:1px solid var(--border) }
+.agent-log summary { cursor:pointer; font-weight:600 }
+.agent-log small { margin-left:6px }
+.agent-log pre { white-space:pre-wrap; overflow-wrap:anywhere; padding:10px; border-radius:6px; margin:6px 0 0; background:var(--bg); font:inherit }
+.agent-empty { padding:50px 14px; text-align:center; color:var(--text-muted) }
+.agent-empty strong { display:block; font-size:17px; color:var(--text); margin-bottom:6px }
+#agent-dialog { color:var(--text); background:var(--bg-card); width:min(590px,94vw); max-height:90dvh; overflow:auto; margin:auto; padding:24px; border:1px solid var(--border); border-radius:var(--radius) }
+#agent-dialog::backdrop { background:rgba(2,6,18,.76) }
+#agent-editor { display:grid; gap:14px; font-size:14px; overflow-wrap:anywhere }
+#agent-editor h2 { font-size:19px; margin:0 }
+#agent-editor label { display:grid; gap:6px; color:var(--text-muted) }
+#agent-editor .agent-pair label { flex:1 1 160px; min-width:0 }
+#agent-editor .text-input,#agent-editor select { min-width:0; width:100% }
+#agent-editor textarea { min-height:84px; resize:vertical; line-height:1.6 }
+#agent-editor .agent-check { display:flex; align-items:center; gap:8px; cursor:pointer }
+#agent-editor input[type=checkbox] { accent-color:var(--accent) }
+#agent-editor .agent-bar { justify-content:flex-end }
+@media(max-width:860px) {
+  .agent-layout { grid-template-columns:minmax(0,1fr); gap:12px }
+  #agent-items { max-height:42vh }
+  .agent-layout #agent-detail,.agent-head { padding:16px }
+  .agent-segments { display:grid; grid-template-columns:1fr 1fr; flex:1 1 100% }
+  .agent-segments button { padding:8px 10px }
+  #agent-status { order:3; width:100% }
+  .agent-field { grid-template-columns:1fr; gap:4px }
+  #agent-search .select-input { flex:1 1 115px; min-width:115px }
+  #agent-search input { flex:1 1 100% }
+}
+.agent-badge:is([data-state=waiting_condition],[data-state=waiting_children],[data-state=verifying]) { background:var(--accent-soft); color:var(--accent) }
+.flow-row,.flow-link,.flow-observation { display:flex; align-items:center; gap:10px; font-size:14px; min-width:0 }
+.flow-row { justify-content:space-between; flex-wrap:wrap }
+.flow-row progress,.flow-row label { flex:1 1 110px }
+.flow-row button { flex-shrink:0 }
+.flow-card { display:grid; gap:7px; padding:15px; margin:12px 0 17px; border:1px solid var(--border); border-radius:10px; background:var(--bg-elevated) }
+.flow-link { font:inherit; font-size:14px; text-align:left; color:var(--text); cursor:pointer; background:transparent;
+  border:0; padding:8px 10px; width:100%; border-radius:7px; line-height:1.6 }
+.flow-link:hover,.flow-link:focus-visible { background:var(--bg-hover) }
+.flow-link>span:first-child { flex:1; overflow-wrap:anywhere; min-width:0 }
+.flow-link>span:last-child { font-size:19px; color:var(--accent) }
+.flow-observation { align-items:flex-start; padding:10px 0 5px; border-top:1px solid var(--border) }
+.flow-observation>* { overflow-wrap:anywhere }
+.flow-observation .agent-badge,.flow-link .agent-badge { flex-shrink:0 }
+.flow-link small,.flow-observation small { display:block; margin-top:3px }
+#agent-dialog.flow-wide { width:min(680px,95vw) }
+.flow-wide #agent-editor,.flow-stack,.flow-policy,.flow-wait,.flow-node,.flow-rule,.flow-fields { display:grid; gap:12px; grid-template-columns:minmax(0,1fr) }
+.flow-extra,.flow-node,.flow-rule { padding:15px; border-radius:10px; background:var(--bg); border:1px solid var(--border) }
+.flow-node .flow-rule,.flow-extra .flow-rule { background:var(--bg-card) }
+.flow-node+.flow-node { margin-top:3px }
+.flow-wide summary { color:var(--accent); cursor:pointer; font-weight:600 }
+.flow-wide details[open]>summary,.flow-rules .flow-stack:not(:empty) { margin-bottom:12px }
+.flow-wide small,.flow-card small { line-height:1.65; font-size:13px; color:var(--text-muted) }
+.flow-xyz { display:grid; gap:10px; grid-template-columns:repeat(3,minmax(0,1fr)) }
+#agent-editor label { min-width:0 }
+@media(max-width:550px) {
+  #agent-dialog.flow-wide { padding:15px }
+  .flow-card,.flow-extra,.flow-node,.flow-rule { padding:10px }
+  .flow-link { padding:6px 1px; gap:6px }
+  .flow-xyz { gap:6px }
+  .flow-xyz input { padding:9px 5px }
+  .flow-row .btn { padding-inline:7px }
+}

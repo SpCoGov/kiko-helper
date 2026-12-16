@@ -424,6 +424,12 @@ public final class KikoService {
         Path gameDir = FabricLoader.getInstance().getGameDir();
         Path userCacheFile = gameDir.resolve("usercache.json");
         return new KikoWebServer.Backend() {
+            @Override public top.spco.kiko.session.AgentStore agentStore() {
+                return chats.agent()==null ? null : chats.agent().store();
+            }
+            @Override public String agentStatus() {
+                return chats.agent()==null ? "任务库未就绪" : chats.agent().status();
+            }
             private volatile KikoWebServer.LiveSnapshot lastLiveSnapshot;
 
             @Override
