@@ -2,6 +2,7 @@ package top.spco.kiko;
 
 import top.spco.kiko.config.KikoSettings;
 import top.spco.kiko.world.KikoBlockInteract;
+import top.spco.kiko.world.KikoConsume;
 import top.spco.kiko.world.KikoNavigator;
 import top.spco.kiko.world.KikoVillagers;
 import com.google.common.collect.ImmutableMultimap;
@@ -384,6 +385,7 @@ public final class KikoPlayer extends ServerPlayer {
     }
 
     public void leave() {
+        KikoConsume.cancel(this);
         KikoVillagers.cancel(this);
         KikoBlockInteract.cancel(this);
         KikoNavigator.cancel(this);

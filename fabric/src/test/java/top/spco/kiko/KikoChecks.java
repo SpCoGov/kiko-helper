@@ -17,6 +17,7 @@ import top.spco.kiko.tool.McwWikiChecks;
 import top.spco.kiko.web.KikoRegressionsChecks;
 import top.spco.kiko.web.KikoWebAdminChecks;
 import top.spco.kiko.world.KikoBlockDataChecks;
+import top.spco.kiko.world.KikoConsumeChecks;
 import top.spco.kiko.world.KikoDropAndInteractChecks;
 import top.spco.kiko.world.KikoEntitiesChecks;
 import top.spco.kiko.world.KikoLogisticsChecks;
@@ -90,6 +91,7 @@ public final class KikoChecks {
         suites.add(new Suite("KikoWarehousesChecks", () -> KikoWarehousesChecks.check(dir)));
         suites.add(new Suite("KikoLogisticsChecks", () -> KikoLogisticsChecks.check()));
         suites.add(new Suite("KikoSpecialSlotsChecks", () -> KikoSpecialSlotsChecks.check(memory)));
+        suites.add(new Suite("KikoConsumeChecks", () -> KikoConsumeChecks.check(memory)));
         suites.add(new Suite("KikoDropAndInteractChecks", () -> KikoDropAndInteractChecks.check(memory, AI)));
         suites.add(new Suite("KikoEntitiesChecks", () -> KikoEntitiesChecks.check(memory, AI)));
         suites.add(new Suite("KikoBlockDataChecks", () -> KikoBlockDataChecks.check(memory, AI)));

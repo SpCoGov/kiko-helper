@@ -37,6 +37,7 @@ public final class KikoTools implements AutoCloseable {
             new Hint("kiko_walk_to", "寻路移动"),
             new Hint("interact_blocks", "与世界方块交互"),
             new Hint("manage_special_slot", "穿脱装备、存取副手与交换主副手"),
+            new Hint("consume_item", "吃食物、喝药水或牛奶等饮品"),
             new Hint("find_crafting_tables", "查可用工作台"),
             new Hint("find_stonecutters", "查可用切石机"),
             new Hint("craft_items", "合成或切石制作物品"),

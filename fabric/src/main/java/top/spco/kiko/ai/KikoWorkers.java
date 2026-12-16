@@ -9,6 +9,7 @@ import top.spco.kiko.session.KikoJob;
 import top.spco.kiko.tool.KikoTools;
 import top.spco.kiko.tool.SkillCatalog;
 import top.spco.kiko.world.KikoBlockInteract;
+import top.spco.kiko.world.KikoConsume;
 import top.spco.kiko.world.KikoNavigator;
 import top.spco.kiko.world.KikoSchematics;
 import top.spco.kiko.world.KikoVillagers;
@@ -183,6 +184,7 @@ public final class KikoWorkers {
         if (worker == null) {
             return new EvacuationSummary(Map.of(), Map.of(), Map.of(), null, "");
         }
+        KikoConsume.cancel(worker);
         KikoVillagers.cancel(worker);
         KikoBlockInteract.cancel(worker);
         KikoNavigator.cancel(worker);

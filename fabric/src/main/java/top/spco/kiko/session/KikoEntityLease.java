@@ -17,6 +17,7 @@ public final class KikoEntityLease {
         "kiko_walk_to",
         "interact_blocks",
         "manage_special_slot",
+        "consume_item",
         "take_from_container",
         "batch_take_from_container",
         "put_into_container",

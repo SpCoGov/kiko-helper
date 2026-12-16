@@ -129,13 +129,14 @@ public final class KikoJob<C> {
         }
         if (!(result instanceof CompletableFuture<?> action)) return result;
         boolean watchable = switch (name) {
-            case "fake_player_walk_to", "kiko_walk_to", "interact_blocks", "trade_with_villager", "cycle_villager_trades" -> true;
+            case "fake_player_walk_to", "kiko_walk_to", "interact_blocks", "consume_item", "trade_with_villager", "cycle_villager_trades" -> true;
             default -> false;
         };
         if (watchable) watchWalk(action);
         var step = timings.beginStep("等待世界动作完成", name + " · " + switch (name) {
             case "kiko_walk_to", "fake_player_walk_to" -> "寻路计算、分段行走与到达判定";
             case "interact_blocks" -> "接近目标、逐方块交互及等待状态变化";
+            case "consume_item" -> "等待原版进食或饮用完成";
             default -> "等待游戏刻推进的异步操作";
         });
         try {
@@ -379,6 +380,13 @@ public final class KikoJob<C> {
                     String key = "walk|" + actorPrefix;
                     if (!singletons.containsKey(key)) orderedKeys.add(key);
                     singletons.put(key, (actorPrefix.isEmpty() ? "麦泽" : actorPrefix) + "步行至 " + pos);
+                }
+                case "consume_item" -> {
+                    if (!"consumed".equals(stringField(out, "status")) || !(out.get("before") instanceof JsonObject before)) continue;
+                    String verb = "drink".equals(stringField(out, "action")) ? "喝下 " : "吃下 ";
+                    String item = stringField(before, "item");
+                    String potion = stringField(before, "potion");
+                    addEvent(orderedKeys, rawEvents, actorPrefix + verb + item + (potion.isEmpty() ? "" : "（" + potion + "）"));
                 }
                 case "manage_special_slot" -> {
                     if (out == null || !(out.get("before") instanceof JsonObject before)

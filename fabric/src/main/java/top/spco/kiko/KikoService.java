@@ -9,6 +9,7 @@ import top.spco.kiko.session.KikoConversations;
 import top.spco.kiko.tool.KikoTools;
 import top.spco.kiko.web.KikoWebServer;
 import top.spco.kiko.world.KikoBlockInteract;
+import top.spco.kiko.world.KikoConsume;
 import top.spco.kiko.world.KikoNavigator;
 import top.spco.kiko.world.KikoVillagers;
 import top.spco.kiko.world.KikoWorld;
@@ -185,6 +186,7 @@ public final class KikoService {
     }
 
     private void stopFakePlayer(MinecraftServer server) {
+        KikoConsume.close();
         KikoVillagers.close();
         KikoBlockInteract.close();
         KikoNavigator.close();

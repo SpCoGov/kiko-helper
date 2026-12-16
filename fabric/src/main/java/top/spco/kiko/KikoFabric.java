@@ -4,9 +4,11 @@ import top.spco.kiko.ai.KikoIntent;
 import top.spco.kiko.ai.KikoIntent.Action;
 import top.spco.kiko.ai.WorkerDrops;
 import top.spco.kiko.session.KikoConversations;
+import top.spco.kiko.session.KikoEntityLease;
 import top.spco.kiko.world.KikoBlockData;
 import top.spco.kiko.world.KikoBlockInteract;
 import top.spco.kiko.world.KikoCarpet;
+import top.spco.kiko.world.KikoConsume;
 import top.spco.kiko.world.KikoContainerOps;
 import top.spco.kiko.world.KikoCrafting;
 import top.spco.kiko.world.KikoEntities;
@@ -79,6 +81,7 @@ public final class KikoFabric implements DedicatedServerModInitializer {
         ServerTickEvents.END_SERVER_TICK.register(KikoCarpet::tick);
         ServerTickEvents.END_SERVER_TICK.register(KikoNavigator::tick);
         ServerTickEvents.END_SERVER_TICK.register(KikoBlockInteract::tick);
+        ServerTickEvents.END_SERVER_TICK.register(KikoConsume::tick);
         ServerTickEvents.END_SERVER_TICK.register(KikoVillagers::tick);
         ServerTickEvents.END_SERVER_TICK.register(server -> WorldReadQueue.tick());
         ServerLifecycleEvents.END_DATA_PACK_RELOAD.register((server, resources, success) -> {
@@ -288,6 +291,9 @@ public final class KikoFabric implements DedicatedServerModInitializer {
      */
     public static Object worldTool(CommandSourceStack source, KikoPlayer actor, String name, JsonObject args) {
         var server = source.getServer();
+        if (KikoConsume.active(actor) && (KikoEntityLease.requiresBodyLease(name) || "handover_to_kiko".equals(name))) {
+            return Map.of("error", "当前正在进食或饮用，请等本次使用结束。");
+        }
         return switch (name) {
             case "fake_player_spawn", "fake_player_despawn", "fake_player_action", "fake_player_move",
                  "fake_player_walk_to", "fake_player_transfer" -> KikoCarpet.control(source, name, args);
@@ -342,6 +348,7 @@ public final class KikoFabric implements DedicatedServerModInitializer {
             case "batch_take_from_container" -> KikoContainerOps.batchTakeFromContainer(source, actor, args);
             case "put_into_container" -> KikoContainerOps.putIntoContainer(source, actor, args);
             case "manage_special_slot" -> KikoSpecialSlots.manage(source, actor, args);
+            case "consume_item" -> KikoConsume.start(source, actor, args);
             case "shulker_box_transfer" -> KikoWorld.shulkerBoxTransfer(source, actor, args);
             case "container_shulker_transfer" -> KikoContainerOps.containerShulkerTransfer(source, actor, args);
             case "handover_to_kiko" -> KikoContainerOps.handoverToKiko(source, actor, args);

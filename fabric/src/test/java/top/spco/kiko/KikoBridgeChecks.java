@@ -220,7 +220,7 @@ public final class KikoBridgeChecks {
                 assert names.contains(allowed) : "Missing allowed external tool: " + allowed;
             }
             for (String forbidden : List.of(
-                "execute_command", "drop_items", "interact_blocks", "fake_player_spawn", "fake_player_action",
+                "execute_command", "drop_items", "interact_blocks", "manage_special_slot", "consume_item", "fake_player_spawn", "fake_player_action",
                 "warehouse_create", "warehouse_update_meta", "warehouse_edit_regions",
                 "warehouse_set_crafting_tables", "warehouse_set_stonecutters",
                 "remember_location", "forget_location",
@@ -317,6 +317,7 @@ public final class KikoBridgeChecks {
                 .map(d -> d.get("name").getAsString()).collect(Collectors.toSet());
             assert normalNames.contains("interact_blocks") && normalNames.contains("drop_items") && normalNames.contains("handover_to_kiko");
             assert !extWorkerNames.contains("interact_blocks") && !extWorkerNames.contains("drop_items") && extWorkerNames.contains("handover_to_kiko");
+            assert !extWorkerNames.contains("manage_special_slot") && !extWorkerNames.contains("consume_item");
             assert result(extWorkerTools.call("interact_blocks", "{}")).get("error").getAsString().contains("未注册");
             assert result(extWorkerTools.call("drop_items", "{}")).get("error").getAsString().contains("未注册");
         }

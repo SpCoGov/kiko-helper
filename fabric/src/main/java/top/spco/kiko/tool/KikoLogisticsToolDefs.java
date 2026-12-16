@@ -189,6 +189,16 @@ final class KikoLogisticsToolDefs {
             containerShulkerFields, args -> live.run("container_shulker_transfer", args));
 
         if (role != KikoTools.Role.EXTERNAL_PRIMARY && !externalRestricted) {
+            registry.register("consume_item", "进食或饮用",
+                "让当前执行体按原版规则吃或喝一份自己持有的物品，无需点击方块。先用 get_kiko_inventory 核对物品、药水种类与槽位。"
+                    + "可用快捷栏、主背包或副手。自动等到使用结束，返回使用前后的物品、饥饿值和当前效果。"
+                    + "吃饱时普通食物会被拒绝。不可用来投掷喷溅或滞留药水。",
+                Map.of("slot", schema(Map.of("type", "integer", "minimum", 0, "maximum", 40,
+                        "description", "物品所在的 0 基 slot，背包 0–35 或副手 40，不能用装备栏 36–39。")),
+                    "item", schema(Map.of("type", "string", "description",
+                        "核对该格的物品注册 ID，如 minecraft:bread、minecraft:potion 或 minecraft:milk_bucket。"))),
+                args -> live.run("consume_item", args));
+
             registry.register("manage_special_slot", "管理装备栏与副手",
                 "操作当前执行体自己的四个装备栏和副手。先用 get_kiko_inventory 核对 0 基 slot。"
                     + "put 从指定背包格放入或换装（护甲取一件，副手取整叠），旧物放回背包。take 取回背包。"
