@@ -166,6 +166,24 @@ public final class KikoBridgeChecks {
     private static void checkExternalBridge(Path memory) throws Exception {
         // 1. 跨平台来源与触发词过滤
         assert KikoExternalBridge.shouldIntercept("qq", "/kiko warehouse", "/kiko warehouse");
+        for(var platform : List.of("qq","discord")) {
+            assert KikoExternalBridge.shouldIntercept(platform, "Kiko answer 12 2 补充一条", "");
+            assert KikoExternalBridge.shouldIntercept(platform, "", "kiko questions");
+            assert !KikoExternalBridge.shouldIntercept(platform, "2", "");
+        }
+        assert "answer 12 2".equals(KikoExternalBridge.commandBody("/kiko answer 12 2"));
+        assert "answer #12 1,3".equals(KikoExternalBridge.commandBody("KiKo answer #12 1,3"));
+        assert "answer 12 送去东站\n请放门口".equals(KikoExternalBridge.commandBody("麦泽，answer 12 送去东站\n请放门口"));
+        assert "questions 12".equals(KikoExternalBridge.commandBody("Kiko questions 12"));
+        assert "task plan 7 a 备料 | b<a 送货".equals(KikoExternalBridge.commandBody("Kiko task plan 7 a 备料 | b<a 送货"));
+        assert "until online Steve || weather rain | 查库存".equals(KikoExternalBridge.commandBody("麦泽，until online Steve || weather rain | 查库存"));
+        assert "timers".equals(KikoExternalBridge.commandBody("Kiko timers"));
+        assert KikoExternalBridge.commandBody("请解释 Kiko task cancel 42")==null;
+        assert KikoExternalBridge.commandBody("Kiko tasks are fun")==null;
+        assert KikoExternalBridge.commandBody("请解释 Kiko answer 12 1")==null;
+        assert KikoExternalBridge.commandBody("Kiko answers 12")==null;
+        assert KikoExternalBridge.commandBody("Kiko cancel")==null;
+        assert KikoExternalBridge.commandBody("2")==null;
         assert KikoExternalBridge.shouldIntercept("qq", "  /KIKO  ", "");
         assert KikoExternalBridge.shouldIntercept("discord", "麦泽 帮我查一下东仓铁锭", "");
         assert KikoExternalBridge.shouldIntercept("DISCORD", "請問 kiko 紅石比較器怎麼做", "");

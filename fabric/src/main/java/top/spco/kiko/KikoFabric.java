@@ -120,6 +120,13 @@ public final class KikoFabric implements DedicatedServerModInitializer {
         });
         CommandRegistrationCallback.EVENT.register((dispatcher, access, environment) -> dispatcher.register(
             Commands.literal("kiko")
+                .then(top.spco.kiko.session.AgentCommands.build(chats,true))
+                .then(top.spco.kiko.session.AgentCommands.build(chats,false))
+                .then(top.spco.kiko.session.AgentInteractions.build(chats,"questions"))
+                .then(top.spco.kiko.session.AgentInteractions.build(chats,"answer"))
+                .then(top.spco.kiko.session.AgentInteractions.build(chats,"wait"))
+                .then(top.spco.kiko.session.AgentInteractions.build(chats,"until"))
+                .then(top.spco.kiko.session.AgentInteractions.build(chats,"timers"))
                 .then(Commands.literal("start")
                     .requires(source -> source.permissions().hasPermission(Permissions.COMMANDS_ADMIN))
                     .executes(context -> service.setEnabled(context.getSource(), true)))

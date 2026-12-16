@@ -21,7 +21,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.WeakHashMap;
 import java.util.function.Consumer;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -32,6 +31,8 @@ import java.util.regex.Pattern;
  */
 public final class KikoExternalBridge {
     private static final Pattern SLASH_KIKO = Pattern.compile("^/[kK][iI][kK][oO](?:\\s+(.*))?$", Pattern.DOTALL);
+    private static final Pattern AGENT_COMMAND = Pattern.compile(
+        "^(?:kiko|麦泽)[,，:：\\s]+((?:answer|questions|task|until|timers)(?:\\s+.*)?)$", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
     private static final Map<CommandSourceStack, ExternalCaller> CALLERS =
         Collections.synchronizedMap(new WeakHashMap<>());
 
@@ -110,13 +111,21 @@ public final class KikoExternalBridge {
         return entity instanceof KikoPlayer kp && kp.isWorker();
     }
 
+    /** QQ 与 Discord 也可以直接发送普通文本。只解析消息本身，永远不执行引用预览里的命令。 */
+    static String commandBody(String text) {
+        var slash = SLASH_KIKO.matcher(text);
+        if (slash.matches()) return slash.group(1) == null ? "" : slash.group(1).strip();
+        var agent = AGENT_COMMAND.matcher(text);
+        return agent.matches() ? agent.group(1) : null;
+    }
+
     public static boolean shouldIntercept(String sourcePlatform, String text, String commandText) {
         if (sourcePlatform == null) return false;
         String src = sourcePlatform.strip().toLowerCase(Locale.ROOT);
         if (!"qq".equals(src) && !"discord".equals(src)) return false;
 
         String cmd = commandText == null ? "" : commandText.strip();
-        if (SLASH_KIKO.matcher(cmd).matches()) return true;
+        if (commandBody(cmd) != null) return true;
 
         String plain = text == null ? "" : text.strip();
         if (SLASH_KIKO.matcher(plain).matches()) return true;
@@ -149,27 +158,17 @@ public final class KikoExternalBridge {
 
         String cmd = commandText == null ? "" : commandText.strip();
         String plain = text == null ? "" : text.strip();
-        Matcher cmdMatcher = SLASH_KIKO.matcher(cmd);
-        boolean isSlash = cmdMatcher.matches();
-        String slashBody = isSlash ? (cmdMatcher.group(1) == null ? "" : cmdMatcher.group(1).strip()) : "";
-        if (!isSlash) {
-            Matcher plainMatcher = SLASH_KIKO.matcher(plain);
-            if (plainMatcher.matches()) {
-                isSlash = true;
-                slashBody = plainMatcher.group(1) == null ? "" : plainMatcher.group(1).strip();
-            }
-        }
-
-        final boolean slashMode = isSlash;
-        final String slashArgs = slashBody;
+        String parsed = commandBody(cmd);
+        String command = parsed != null ? parsed : commandBody(plain);
         final String bodyText = plain;
         final String quote = quotedPreview == null ? "" : quotedPreview.strip();
 
         server.execute(() -> {
             if (activeServer != server || activeChats != chats || server.isStopped()) return;
             CommandSourceStack source = createExternalSource(server, ownerKey, displayOwnerName, platformLabel, cleanName, replySink);
-            if (slashMode) {
-                dispatchSlashKiko(chats, source, slashArgs, quote);
+            if(chats.agent()!=null)chats.agent().contact(source);
+            if (command != null) {
+                dispatchSlashKiko(chats, source, command, quote);
             } else {
                 String prompt = quote.isEmpty() ? bodyText : "[引用消息: " + quote + "]\n" + bodyText;
                 chats.message(source, prompt);
@@ -201,7 +200,8 @@ public final class KikoExternalBridge {
         if (args.isEmpty()) {
             KikoMessages.send(source, Component.literal(
                 "用法: /kiko <问题或任务>（也可直接发送含「麦泽」或「kiko」的消息）\n"
-                    + "可用子命令: /kiko warehouse | progress | queue | steer <补充> | enqueue <任务> | cancel | new | history [词] | resume [编号] | transcript [页] | delete <编号> | compact | context | model | skill"));
+                    + "可用子命令: /kiko warehouse | progress | queue | steer <补充> | enqueue <任务> | cancel | new | history [词] | resume [编号] | transcript [页] | delete <编号> | compact | context | model | skill\n"
+                    + "发送 Kiko questions 查看待答问题，发送 Kiko answer 问题编号 回答。发送 Kiko task 查看长期任务。"));
             return;
         }
         String[] parts = args.split("\\s+", 2);
@@ -215,6 +215,9 @@ public final class KikoExternalBridge {
             return;
         }
         switch (sub) {
+            case "questions", "answer", "wait", "until", "timers" ->
+                top.spco.kiko.session.AgentInteractions.command(chats,source,sub,rest);
+            case "task" -> top.spco.kiko.session.AgentCommands.taskCommand(chats,source,rest);
             case "warehouse", "warehouses" -> {
                 if (rest.isEmpty() || rest.equalsIgnoreCase("list")) {
                     KikoWarehouseVisualizer.list(source);

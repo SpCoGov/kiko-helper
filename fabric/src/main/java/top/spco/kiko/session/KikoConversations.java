@@ -214,6 +214,7 @@ public final class KikoConversations {
     public void playerJoined(ServerPlayer player) {
         if (player instanceof KikoPlayer kiko && !kiko.isWorker() && service.enabled()) observe(kiko);
         hud.playerJoined(player);
+        if(!(player instanceof KikoPlayer))AgentInteractions.remind(this,player.createCommandSourceStack());
     }
 
     public void playerDisconnected(ServerPlayer player) {
@@ -544,6 +545,7 @@ public final class KikoConversations {
         }
         String owner = ownerId(source);
         var target = running.get(owner);
+        if(AgentInteractions.match(this,source,text))return 1;
         if (target == null && !inboxes.containsKey(owner)) return accept(source, Action.ASK, text, 0, publicChat);
         var inbox = inboxes.computeIfAbsent(owner, ignored -> new Inbox());
         if (inbox.messages.size() >= 16) {
