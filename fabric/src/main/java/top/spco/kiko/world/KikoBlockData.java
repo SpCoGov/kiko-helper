@@ -4,6 +4,8 @@ import top.spco.kiko.ai.OpenAi;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.mojang.serialization.Dynamic;
+import net.minecraft.SharedConstants;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
@@ -15,6 +17,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.IntArrayTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.LongArrayTag;
+import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.NumericTag;
 import net.minecraft.nbt.StringTag;
 import net.minecraft.nbt.Tag;
@@ -23,9 +26,13 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.permissions.Permissions;
+import net.minecraft.util.ProblemReporter;
+import net.minecraft.util.datafix.DataFixers;
+import net.minecraft.util.datafix.fixes.References;
 import net.minecraft.world.Container;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.BannerBlockEntity;
 import net.minecraft.world.level.block.entity.BarrelBlockEntity;
@@ -49,6 +56,7 @@ import net.minecraft.world.level.block.entity.SignText;
 import net.minecraft.world.level.block.entity.SignTextSlot;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.storage.TagValueInput;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -95,84 +103,109 @@ public final class KikoBlockData {
             if (level == null) return Map.of("error", "找不到这个已加载的维度。");
         }
 
-        String mode = KikoWorldJson.stringArg(args, "mode");
-        if (mode == null || (!mode.equals("positions") && !mode.equals("region"))) {
-            return Map.of("error", "mode 参数无效，应为 positions 或 region。");
+        Query query;
+        try {
+            query = parseQuery(args);
+        } catch (IllegalArgumentException invalid) {
+            return Map.of("error", invalid.getMessage());
         }
-
-        Integer limitVal = KikoWorldJson.intArg(args, "limit");
-        if (limitVal == null || limitVal < 1 || limitVal > MAX_LIMIT) {
-            return Map.of("error", "limit 必须在 1 到 " + MAX_LIMIT + " 之间。");
-        }
-        int limit = limitVal;
-
-        Set<Block> filterBlocks = new HashSet<>();
-        if (args.has("filter_blocks") && !args.get("filter_blocks").isJsonNull()) {
-            if (!args.get("filter_blocks").isJsonArray()) {
-                return Map.of("error", "filter_blocks 必须是字符串数组。");
-            }
-            JsonArray arr = args.getAsJsonArray("filter_blocks");
-            if (arr.size() > MAX_FILTER_BLOCKS) {
-                return Map.of("error", "单次最多指定 " + MAX_FILTER_BLOCKS + " 种过滤方块 ID。");
-            }
-            for (JsonElement elem : arr) {
-                if (!elem.isJsonPrimitive() || !elem.getAsJsonPrimitive().isString()) {
-                    return Map.of("error", "filter_blocks 包含无效元素。");
-                }
-                String raw = elem.getAsString().strip();
-                var id = Identifier.tryParse(raw);
-                if (id == null || !BuiltInRegistries.BLOCK.containsKey(id)) {
-                    return Map.of("error", "未知方块 ID：" + raw);
-                }
-                filterBlocks.add(BuiltInRegistries.BLOCK.getValue(id));
-            }
-        }
-
         boolean allowCommandText = source.permissions().hasPermission(Permissions.COMMANDS_ADMIN);
         String dimName = level.dimension().identifier().toString();
-
-        if (mode.equals("positions")) {
-            if (!args.has("positions") || !args.get("positions").isJsonArray()) {
-                return Map.of("error", "positions 模式下 positions 必须是非空数组。");
-            }
-            JsonArray posArr = args.getAsJsonArray("positions");
-            if (posArr.isEmpty()) return Map.of("error", "positions 列表不能为空。");
-            if (posArr.size() > MAX_POSITIONS) {
-                return Map.of("error", "单次最多查询 " + MAX_POSITIONS + " 个方块坐标。");
-            }
-            var uniquePositions = new LinkedHashSet<BlockPos>();
-            for (JsonElement elem : posArr) {
-                if (!elem.isJsonObject()) return Map.of("error", "positions 条目格式无效。");
-                JsonObject obj = elem.getAsJsonObject();
-                Integer x = KikoWorldJson.intArg(obj, "x");
-                Integer y = KikoWorldJson.intArg(obj, "y");
-                Integer z = KikoWorldJson.intArg(obj, "z");
-                if (x == null || y == null || z == null) {
-                    return Map.of("error", "positions 条目需要有效的整数 x/y/z。");
-                }
-                uniquePositions.add(new BlockPos(x, y, z));
-            }
-
-            var rows = new BlockRows(limit);
+        if (!query.positions().isEmpty()) {
+            var rows = new BlockRows(query.limit());
             var unloaded = new ArrayList<List<Integer>>();
-            for (BlockPos pos : uniquePositions) {
+            for (BlockPos pos : query.positions()) {
                 if (!level.isLoaded(pos)) {
                     unloaded.add(List.of(pos.getX(), pos.getY(), pos.getZ()));
                     continue;
                 }
                 BlockState state = level.getBlockState(pos);
-                if (!filterBlocks.isEmpty() && !filterBlocks.contains(state.getBlock())) continue;
+                if (!query.filter().isEmpty() && !query.filter().contains(state.getBlock())) continue;
                 rows.count(state.getBlock());
-                if (rows.details.size() < limit) rows.details.add(describeBlock(pos, state,
+                if (rows.details.size() < query.limit()) rows.details.add(describeBlock(pos, state,
                     level.getBlockEntity(pos), level.registryAccess(), allowCommandText));
             }
 
             var result = new LinkedHashMap<String, Object>();
             result.put("dimension", dimName);
             result.put("mode", "positions");
-            result.put("requested", uniquePositions.size());
+            result.put("requested", query.positions().size());
             if (!unloaded.isEmpty()) result.put("unloaded_positions", unloaded);
             return CompletableFuture.supplyAsync(() -> rows.finish(result));
+        }
+
+        if (!level.isInWorldBounds(query.min()) || !level.isInWorldBounds(query.max())) {
+            return Map.of("error", "查询范围超出当前维度的世界边界或建造高度。");
+        }
+        var scan = new RegionRead(level, query.min(), query.max(), query.filter(), query.entitiesOnly(), allowCommandText, query.limit());
+        var capture = WorldReadQueue.submit(scan::step);
+        var result = capture.thenApplyAsync(scan.rows::finish);
+        result.whenComplete((value, error) -> {
+            if (result.isCancelled()) capture.cancel(false);
+        });
+        return result;
+    }
+
+    record Query(int limit, Set<Block> filter, List<BlockPos> positions, BlockPos min, BlockPos max, boolean entitiesOnly) {}
+
+    /** 世界与投影使用相同的坐标去重、方块过滤和范围校验。 */
+    static Query parseQuery(JsonObject args) {
+        String mode = KikoWorldJson.stringArg(args, "mode");
+        if (mode == null || (!mode.equals("positions") && !mode.equals("region"))) {
+            throw new IllegalArgumentException("mode 参数无效，应为 positions 或 region。");
+        }
+
+        Integer limitVal = KikoWorldJson.intArg(args, "limit");
+        if (limitVal == null || limitVal < 1 || limitVal > MAX_LIMIT) {
+            throw new IllegalArgumentException("limit 必须在 1 到 " + MAX_LIMIT + " 之间。");
+        }
+        int limit = limitVal;
+
+        Set<Block> filterBlocks = new HashSet<>();
+        if (args.has("filter_blocks") && !args.get("filter_blocks").isJsonNull()) {
+            if (!args.get("filter_blocks").isJsonArray()) {
+                throw new IllegalArgumentException("filter_blocks 必须是字符串数组。");
+            }
+            JsonArray arr = args.getAsJsonArray("filter_blocks");
+            if (arr.size() > MAX_FILTER_BLOCKS) {
+                throw new IllegalArgumentException("单次最多指定 " + MAX_FILTER_BLOCKS + " 种过滤方块 ID。");
+            }
+            for (JsonElement elem : arr) {
+                if (!elem.isJsonPrimitive() || !elem.getAsJsonPrimitive().isString()) {
+                    throw new IllegalArgumentException("filter_blocks 包含无效元素。");
+                }
+                String raw = elem.getAsString().strip();
+                var id = Identifier.tryParse(raw);
+                if (id == null || !BuiltInRegistries.BLOCK.containsKey(id)) {
+                    throw new IllegalArgumentException("未知方块 ID：" + raw);
+                }
+                filterBlocks.add(BuiltInRegistries.BLOCK.getValue(id));
+            }
+        }
+
+        if (mode.equals("positions")) {
+            if (!args.has("positions") || !args.get("positions").isJsonArray()) {
+                throw new IllegalArgumentException("positions 模式下 positions 必须是非空数组。");
+            }
+            JsonArray posArr = args.getAsJsonArray("positions");
+            if (posArr.isEmpty()) throw new IllegalArgumentException("positions 列表不能为空。");
+            if (posArr.size() > MAX_POSITIONS) {
+                throw new IllegalArgumentException("单次最多查询 " + MAX_POSITIONS + " 个方块坐标。");
+            }
+            var uniquePositions = new LinkedHashSet<BlockPos>();
+            for (JsonElement elem : posArr) {
+                if (!elem.isJsonObject()) throw new IllegalArgumentException("positions 条目格式无效。");
+                JsonObject obj = elem.getAsJsonObject();
+                Integer x = KikoWorldJson.intArg(obj, "x");
+                Integer y = KikoWorldJson.intArg(obj, "y");
+                Integer z = KikoWorldJson.intArg(obj, "z");
+                if (x == null || y == null || z == null) {
+                    throw new IllegalArgumentException("positions 条目需要有效的整数 x/y/z。");
+                }
+                uniquePositions.add(new BlockPos(x, y, z));
+            }
+
+            return new Query(limit, filterBlocks, List.copyOf(uniquePositions), null, null, false);
         }
 
         // 区域扫描模式（region）
@@ -183,7 +216,7 @@ public final class KikoBlockData {
         Integer y2 = KikoWorldJson.intArg(args, "y2");
         Integer z2 = KikoWorldJson.intArg(args, "z2");
         if (x1 == null || y1 == null || z1 == null || x2 == null || y2 == null || z2 == null) {
-            return Map.of("error", "region 模式需要有效的整数坐标 x1/y1/z1/x2/y2/z2。");
+            throw new IllegalArgumentException("region 模式需要有效的整数坐标 x1/y1/z1/x2/y2/z2。");
         }
         int minX = Math.min(x1, x2), maxX = Math.max(x1, x2);
         int minY = Math.min(y1, y2), maxY = Math.max(y1, y2);
@@ -191,23 +224,12 @@ public final class KikoBlockData {
         boolean onlyBlockEntities = KikoWorldJson.boolArg(args, "only_block_entities", false);
 
         String rangeErr = Logic.validateRegion(minX, minY, minZ, maxX, maxY, maxZ, onlyBlockEntities);
-        if (rangeErr != null) return Map.of("error", rangeErr);
-        if (!level.isInWorldBounds(new BlockPos(minX, minY, minZ))
-            || !level.isInWorldBounds(new BlockPos(maxX, maxY, maxZ))) {
-            return Map.of("error", "查询范围超出当前维度的世界边界或建造高度。");
-        }
-
-        var scan = new RegionRead(level, new BlockPos(minX, minY, minZ), new BlockPos(maxX, maxY, maxZ),
-            filterBlocks, onlyBlockEntities, allowCommandText, limit);
-        var capture = WorldReadQueue.submit(scan::step);
-        var result = capture.thenApplyAsync(scan.rows::finish);
-        result.whenComplete((value, error) -> {
-            if (result.isCancelled()) capture.cancel(false);
-        });
-        return result;
+        if (rangeErr != null) throw new IllegalArgumentException(rangeErr);
+        return new Query(limit, filterBlocks, List.of(), new BlockPos(minX, minY, minZ),
+            new BlockPos(maxX, maxY, maxZ), onlyBlockEntities);
     }
 
-    private static final class BlockRows {
+    static final class BlockRows {
         final int limit;
         final Object2IntOpenHashMap<Block> counts = new Object2IntOpenHashMap<>();
         final List<Map<String, Object>> details = new ArrayList<>();
@@ -344,6 +366,14 @@ public final class KikoBlockData {
 
     private static Map<String, Object> describeBlock(BlockPos pos, BlockState state, BlockEntity be,
                                                      HolderLookup.Provider registries, boolean allowCommandText) {
+        var row = blockRow(pos, state);
+        if (be != null) {
+            row.put("block_entity", describeBlockEntity(be, registries, allowCommandText, false));
+        }
+        return row;
+    }
+
+    static Map<String, Object> blockRow(BlockPos pos, BlockState state) {
         var row = new LinkedHashMap<String, Object>();
         row.put("position", List.of(pos.getX(), pos.getY(), pos.getZ()));
         row.put("block", BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString());
@@ -351,14 +381,78 @@ public final class KikoBlockData {
         if (!props.isEmpty()) {
             row.put("state", props);
         }
-        if (be != null) {
-            row.put("block_entity", describeBlockEntity(be, registries, allowCommandText));
-        }
         return row;
     }
 
+    /** 用图纸方块创建独立实例，仅反序列化保存的数据。绝不绑定世界、开箱、生成战利品或执行命令。 */
+    static Map<String, Object> describeSchematic(BlockPos pos, BlockState state, CompoundTag saved,
+                                                  HolderLookup.Provider registries, int dataVersion) {
+        var row = blockRow(pos, state);
+        if (!(state.getBlock() instanceof EntityBlock factory)) return row;
+        row.put("block_entity", schematicBlockEntity(pos, state, factory, saved, registries, dataVersion, null));
+        return row;
+    }
+
+    static Map<String, Object> schematicBlockEntity(BlockPos pos, BlockState state, EntityBlock factory, CompoundTag saved,
+                                                     HolderLookup.Provider registries, int dataVersion, List<ItemStack> stacks) {
+        var status = new LinkedHashMap<String, Object>();
+        status.put("status", saved == null ? "missing" : "invalid");
+        try {
+            var be = factory.newBlockEntity(pos, state);
+            if (be == null) return status;
+            var type = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(be.getType());
+            status.put("type", type.toString());
+            if (be instanceof BaseContainerBlockEntity) {
+                status.put("inventory_status", saved == null ? "missing" : "invalid");
+                status.put("inventory_completeness", "unknown");
+            }
+            if (saved == null) return status;
+            boolean locked = saved.contains("lock") || (saved.contains("Lock") && !saved.getStringOr("Lock", "?").isEmpty());
+            if (saved.contains("LootTable") || locked) {
+                status.put("status", "protected");
+                status.put(saved.contains("LootTable") ? "loot_ungenerated" : "locked", true);
+                if (be instanceof BaseContainerBlockEntity) status.put("inventory_status", "protected");
+                return status;
+            }
+            var tag = saved;
+            int currentVersion = SharedConstants.getCurrentVersion().dataVersion().version();
+            if (dataVersion > 0 && dataVersion < currentVersion) {
+                var fixed = DataFixers.getDataFixer().update(References.BLOCK_ENTITY,
+                    new Dynamic<>(NbtOps.INSTANCE, saved.copy()), dataVersion, currentVersion);
+                if (!(fixed.getValue() instanceof CompoundTag updated)) return status;
+                tag = updated;
+            }
+            if (!type.equals(Identifier.tryParse(tag.getStringOr("id", type.toString())))) return status;
+            var problems = new ProblemReporter.Collector();
+            be.loadWithComponents(TagValueInput.create(problems, registries, tag));
+            if (!problems.isEmpty()) return status;
+            var data = describeBlockEntity(be, registries, false, true);
+            if (be instanceof BaseContainerBlockEntity container) {
+                var items = tag.getList("Items");
+                if (data.containsKey("locked") || data.containsKey("loot_ungenerated")) {
+                    status.put("inventory_status", "protected");
+                } else if (!tag.contains("Items")) {
+                    data.remove("items");
+                    status.put("inventory_status", "missing");
+                } else {
+                    int slotCount = data.get("slots") instanceof Map<?, ?> slots ? slots.size() : 0;
+                    if (items.isEmpty() || items.get().size() != slotCount) return status;
+                    status.put("inventory_status", slotCount == 0 ? "empty" : "present");
+                }
+                if (stacks != null && !"protected".equals(status.get("inventory_status"))) {
+                    for (int i = 0; i < container.getContainerSize(); i++) stacks.add(container.getItem(i));
+                }
+            }
+            status.put("status", "read");
+            status.putAll(data);
+        } catch (RuntimeException invalid) {
+            // 单个损坏的方块实体保留 invalid 状态，不影响同次扫描的其余方块。
+        }
+        return status;
+    }
+
     private static Map<String, Object> describeBlockEntity(BlockEntity be, HolderLookup.Provider registries,
-                                                           boolean allowCommandText) {
+                                                           boolean allowCommandText, boolean schematic) {
         var data = new LinkedHashMap<String, Object>();
         var typeKey = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(be.getType());
         if (typeKey != null) {
@@ -366,7 +460,7 @@ public final class KikoBlockData {
         }
 
         // 已有专用库存工具的容器方块实体（箱子、木桶、潜影盒）：不直接倾倒物品，也不绕过开箱阻挡/上锁/未生成战利品检查。
-        if (isDedicatedContainerBlockEntity(be)) {
+        if (!schematic && isDedicatedContainerBlockEntity(be)) {
             if (be instanceof BaseContainerBlockEntity container) {
                 if (container.getCustomName() != null) {
                     data.put("custom_name", container.getCustomName().getString());
@@ -483,7 +577,7 @@ public final class KikoBlockData {
             return data;
         }
 
-        // 非箱子/木桶/潜影盒的其他原版容器（漏斗、熔炉、发射器、投掷器、酿造台、合成器等）
+        // 世界中的漏斗、熔炉等，以及图纸中保存的所有普通容器（含箱子、木桶和潜影盒）。
         if (be instanceof BaseContainerBlockEntity container) {
             if (container.getCustomName() != null) {
                 data.put("custom_name", container.getCustomName().getString());

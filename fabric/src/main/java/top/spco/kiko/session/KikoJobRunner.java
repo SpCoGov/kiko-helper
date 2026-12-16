@@ -42,8 +42,8 @@ final class KikoJobRunner {
     static KikoTools.LiveTool buildLiveToolExecutor(KikoConversations conv, MinecraftServer server, String owner,
                                                     CommandSourceStack source, KikoJob<CommandSourceStack> job) {
         return (name, args) -> {
-            if (name.equals("get_missing_materials")) {
-                return KikoSchematics.missing(server, args.get("placement_id").getAsString(),
+            if (KikoSchematics.isFileQuery(name)) {
+                return KikoSchematics.query(server, name, args,
                     () -> conv.runningJob(owner) == job);
             }
             if (KikoEntityLease.requiresBodyLease(name)) {

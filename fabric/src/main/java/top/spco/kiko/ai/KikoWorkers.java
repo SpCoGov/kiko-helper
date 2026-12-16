@@ -386,8 +386,8 @@ public final class KikoWorkers {
 
                         KikoTools.LiveTool workerLive = (toolName, toolArgs) -> {
                             if (isCancelled.getAsBoolean()) return Map.of("error", "父任务已取消。");
-                            if ("get_missing_materials".equals(toolName)) {
-                                return KikoSchematics.missing(server, toolArgs.get("placement_id").getAsString(),
+                            if (KikoSchematics.isFileQuery(toolName)) {
+                                return KikoSchematics.query(server, toolName, toolArgs,
                                     () -> !isCancelled.getAsBoolean());
                             }
                             var call = server.submit(() -> {

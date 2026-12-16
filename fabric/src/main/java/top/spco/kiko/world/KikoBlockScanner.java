@@ -27,7 +27,7 @@ public sealed class KikoBlockScanner permits KikoWorld.BlockScan {
 
     protected KikoBlockScanner() {}
 
-    /** 按三维坐标读取方块类型的回调接口。 */
+    /** 按三维坐标读取方块。null 表示数据源没有覆盖此位置，与空气分开。 */
     @FunctionalInterface
     public interface BlockAt {
         Block get(int x, int y, int z);
@@ -89,6 +89,7 @@ public sealed class KikoBlockScanner permits KikoWorld.BlockScan {
         result.put("format", format);
         result.put("filter_mode", filterMode);
         result.put("total_scanned", volume);
+        int uncovered = 0;
 
         if (format.equals("map")) {
             var paletteIds = new IdentityHashMap<Block, Integer>();
@@ -97,10 +98,12 @@ public sealed class KikoBlockScanner permits KikoWorld.BlockScan {
             int matched = 0;
             int approxChars = 0;
             boolean truncated = false;
-            for (int y = minY; y <= maxY; y++) {
-                for (int z = minZ; z <= maxZ; z++) {
-                    for (int x = minX; x <= maxX; x++) {
+            for (int dy = 0; dy < sizeY; dy++) {
+                for (int dz = 0; dz < sizeZ; dz++) {
+                    for (int dx = 0; dx < sizeX; dx++) {
+                        int x = minX + dx, y = minY + dy, z = minZ + dz;
                         var block = reader.get(x, y, z);
+                        if (block == null) { uncovered++; continue; }
                         if ((include && !filter.contains(block)) || (exclude && filter.contains(block))) continue;
                         matched++;
                         if (truncated) continue;
@@ -131,6 +134,7 @@ public sealed class KikoBlockScanner permits KikoWorld.BlockScan {
             result.put("truncated", truncated);
             result.put("palette", palette);
             result.put("blocks", blocks);
+            if (uncovered > 0) result.put("uncovered", uncovered);
             return result;
         }
 
@@ -146,12 +150,13 @@ public sealed class KikoBlockScanner permits KikoWorld.BlockScan {
             int matched = 0;
             int legendChars = 0;
             boolean hasFiltered = false;
-            for (int y = minY; y <= maxY; y++) {
+            for (int dy = 0; dy < sizeY; dy++) {
                 var rows = new ArrayList<String>(sizeZ);
-                for (int z = minZ; z <= maxZ; z++) {
+                for (int dz = 0; dz < sizeZ; dz++) {
                     var row = new StringBuilder(sizeX);
-                    for (int x = minX; x <= maxX; x++) {
-                        var block = reader.get(x, y, z);
+                    for (int dx = 0; dx < sizeX; dx++) {
+                        var block = reader.get(minX + dx, minY + dy, minZ + dz);
+                        if (block == null) { uncovered++; row.append('?'); continue; }
                         if ((include && !filter.contains(block)) || (exclude && filter.contains(block))) {
                             row.append(' ');
                             hasFiltered = true;
@@ -177,7 +182,12 @@ public sealed class KikoBlockScanner permits KikoWorld.BlockScan {
                     }
                     rows.add(row.toString());
                 }
-                layers.add(Map.of("y", y, "rows", rows));
+                layers.add(Map.of("y", minY + dy, "rows", rows));
+            }
+            if (uncovered > 0) {
+                result.put("uncovered", uncovered);
+                legend.put("?", "(uncovered)");
+                legendChars += 19;
             }
             if (hasFiltered) {
                 legend.put(" ", "(filtered)");
