@@ -151,9 +151,9 @@ public final class KikoWebAdminChecks {
             assert htmlRes.statusCode() == 200 && htmlRes.body().contains("麦泽 Kiko 管理面板");
             assert "DENY".equals(htmlRes.headers().firstValue("X-Frame-Options").orElse(""));
             assert htmlRes.headers().firstValue("Content-Security-Policy").orElse("").contains("script-src 'self'");
-            assert htmlRes.body().contains("系统配置");
+            assert htmlRes.body().contains("系统配置") && htmlRes.body().contains("世界事件");
             for (String asset : List.of("/base.css", "/app.css", "/config.css", "/core.js", "/tools.js", "/chats.js",
-                    "/panels.js", "/config.js", "/app.js")) {
+                    "/panels.js", "/config.js", "/events.css", "/events.js", "/app.js")) {
                 assert http.send(HttpRequest.newBuilder(URI.create(root + asset)).GET().build(),
                     HttpResponse.BodyHandlers.ofString()).statusCode() == 200 : asset;
             }
@@ -484,6 +484,7 @@ public final class KikoWebAdminChecks {
             assert "anthropic".equals(profileSvc.get("provider").getAsString());
             assert "claude-sonnet-4-5".equals(profileSvc.get("defaultModel").getAsString());
             checkConfig(http, root, cookiePair, aiFile, backend);
+            checkEvents(http, root, cookiePair, chatsDb);
 
             // 7. 退出登录注销会话与连续错输密码触发 429 速率限制
             assert http.send(HttpRequest.newBuilder(URI.create(root + "/api/auth/logout"))
@@ -517,6 +518,80 @@ public final class KikoWebAdminChecks {
             }
         }
     }
+    private static void checkEvents(HttpClient client, String root, String cookie, Path file) throws Exception {
+        String api = root + "/api/events";
+        assert configRequest(client, api, null, null).statusCode() == 401;
+        assert configRequest(client, api, cookie, "{}").statusCode() == 405;
+        assert json(configRequest(client, api, cookie, null).body()).get("matched").getAsInt() == 0;
+        String owner = "kiko:events";
+        String batch = """
+            {"events":[{"event":"attacked","attacker_name":"Alice","damage":3,"occurred_at":990},
+                       {"event":"attacked","damage":1},{"event":"hunger","previousFoodLevel":15,"foodLevel":14}],
+             "omitted":2}
+            """;
+        long chat, turn;
+        try (var db = new KikoHistory(file)) {
+            // 普通玩家即使原样复述通知也不参与统计。
+            long other = db.active("uuid-other", "Alice").id();
+            db.finish(db.begin(other, batch, 900), batch, "普通对话", "gpt-6-luna", "completed", 950);
+            chat = db.active(owner, "Kiko").id();
+            turn = db.begin(chat, batch, 1000);
+            db.finish(turn, batch, "已处理", "gpt-6-luna", "completed", 1200);
+            var t = new KikoTelemetry("main");
+            var usage = new KikoTelemetry.Usage(1000, 500, 0, 200, 0, 0, true);
+            t.recordModel("main", "openai", "gpt-6-luna", null, usage, 110, "completed");
+            t.recordModel("worker:a", "openai", "no-pricing", null, usage, 70, "completed");
+            t.recordTool("gpt-6-luna", "send_public_chat", "ok", 1, "{\"message\":\"你好\"}", "{\"status\":\"queued\"}");
+            t.recordTool("gpt-6-luna", "consume_item", "ok", 10);
+            t.recordTool("gpt-6-luna", "send_public_chat", "error", 10);
+            db.recordTelemetry(owner, "Kiko", chat, turn, t);
+            String hunger = "{\"events\":[{\"event\":\"hunger\",\"foodLevel\":13}],\"public_chat_disabled\":true}";
+            long second = db.begin(chat, hunger, 2000);
+            db.finish(second, hunger, "安静观察", "gpt-6-luna", "completed", 2200);
+            var read = new KikoTelemetry("main");
+            read.recordTool("gpt-6-luna", "get_kiko_status", "ok", 1);
+            read.recordTool("gpt-6-luna", "manage_event_subscriptions", "ok", 1, "{\"action\":\"status\"}", "{}");
+            db.recordTelemetry(owner, "Kiko", chat, second, read);
+            db.finish(db.begin(chat, hunger, 3000), hunger, "配置错误", "", "skipped", 3001);
+            db.finish(db.begin(chat, "invalid", 4000), "invalid", "", "", "failed", 4001);
+            db.finish(db.begin(chat, hunger, 5000), hunger, "任务中断", "", "cancelled", 5001);
+        }
+        var list = json(configRequest(client, root + "/api/chats?owner=kiko:events", cookie, null).body());
+        assert list.get("total").getAsInt() == 1;
+        assert list.getAsJsonArray("chats").get(0).getAsJsonObject().get("preview").getAsString().contains("饥饿度下降");
+        var page = json(configRequest(client, api + "?limit=1&offset=2&to=4001", cookie, null).body());
+        var total = page.getAsJsonObject("summary");
+        assert total.get("notifications").getAsInt() == 2 && total.get("skipped").getAsInt() == 1;
+        assert total.get("attacks").getAsInt() == 2 && total.get("hunger").getAsInt() == 3;
+        assert total.get("omitted").getAsInt() == 2 && total.get("responses").getAsInt() == 1;
+        assert total.get("messages").getAsInt() == 1 && total.get("requests").getAsInt() == 2;
+        assert total.get("input").getAsInt() == 2000 && total.get("output").getAsInt() == 400;
+        assert total.get("cached").getAsInt() == 1000 && total.get("unpriced").getAsInt() == 1;
+        assert total.get("costNanos").getAsLong() > 0;
+        assert page.getAsJsonObject("byType").getAsJsonObject("mixed").get("requests").getAsInt() == 2;
+        assert page.getAsJsonObject("timeline").getAsJsonObject("0").getAsJsonObject("mixed").get("input").getAsInt() == 2000;
+        var row = page.getAsJsonArray("history").get(0).getAsJsonObject();
+        assert row.get("turn").getAsLong() == turn && row.get("chat").getAsLong() == chat;
+        assert row.getAsJsonArray("events").size() == 3 && row.getAsJsonObject("actions").size() == 2;
+        assert json(configRequest(client, api + "?kind=attacked", cookie, null).body()).get("matched").getAsInt() == 1;
+        var filtered = json(configRequest(client, api + "?from=1000&to=1500&model=no-pricing", cookie, null).body());
+        assert filtered.get("matched").getAsInt() == 1 && filtered.getAsJsonObject("summary").get("input").getAsInt() == 1000;
+        String detail = root + "/api/chats/detail?id=" + chat + "&turnLimit=1&omitToolIo=1&beforeTurn=";
+        var result = json(configRequest(client, detail + (turn + 1), cookie, null).body());
+        assert result.getAsJsonObject("chat").get("ownerName").getAsString().equals("世界事件");
+        var window = result.getAsJsonObject("contextWindow");
+        assert window.get("carriedRawTurns").getAsInt() == 0 && !window.get("willFoldBeforeNextTurn").getAsBoolean();
+        assert window.get("sessionRequests").getAsInt() == 2;
+        String rev = "&rev=" + result.get("revision").getAsString();
+        assert json(configRequest(client, detail + (turn + 1) + rev, cookie, null).body()).get("unchanged").getAsBoolean();
+        var full = result.getAsJsonArray("turns").get(0).getAsJsonObject();
+        assert full.get("prompt").getAsString().equals(batch) && full.get("answer").getAsString().equals("已处理");
+        assert full.getAsJsonArray("modelCalls").size() == 2 && full.getAsJsonArray("toolCalls").size() == 3;
+        assert full.getAsJsonArray("toolCalls").get(0).getAsJsonObject().get("arguments").getAsString().contains("你好");
+        var muted = json(configRequest(client, detail + (turn + 2) + rev, cookie, null).body());
+        assert muted.getAsJsonObject("systemPrompt").get("text").getAsString().contains("已禁用公屏发言");
+    }
+
     private static HttpResponse<String> configRequest(HttpClient client, String uri, String cookie, String body)
         throws Exception {
         var request = HttpRequest.newBuilder(URI.create(uri));

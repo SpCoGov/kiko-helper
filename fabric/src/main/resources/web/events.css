@@ -1,0 +1,42 @@
+.event-heading, .event-tags, .event-line, .event-row, .event-nav {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.event-heading h2 { margin: 0; font-size: 21px; }
+.event-heading { justify-content: space-between; }
+#event-subscriptions { margin-top: -8px; }
+#event-subscriptions .badge { font-size: 13px; }
+#event-settings .cfg-bar { position: static; }
+#event-error { color: var(--red); }
+#event-chart { overflow-x: auto; margin-bottom: 14px; }
+#event-chart svg { display: block; min-width: 100%; }
+#event-chart line { stroke: var(--border); }
+#event-chart text { font-size: 12px; fill: var(--text-muted); }
+#tab-events .attacked { --series: #fb7185; }
+#tab-events .hunger { --series: #2dd4bf; }
+#tab-events .mixed { --series: #a78bfa; }
+#event-chart rect { fill: var(--series); }
+#event-chart rect:hover { opacity: .75; }
+.event-key { display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 3px; background: var(--series); }
+.event-row { padding: 18px 0; border-top: 1px solid var(--border); gap: 14px; }
+.event-info { flex: 1 1 340px; min-width: 0; }
+.event-line { padding: 4px 0; font-size: 14px; overflow-wrap: anywhere; }
+.event-line time, .event-origin { font-size: 12px; color: var(--text-muted); }
+.event-origin { flex-basis: 100%; }
+.event-origin:empty { display: none; }
+.event-open { display: grid; justify-items: end; gap: 10px; }
+.event-info summary, .event-raw summary { font-size: 13px; color: var(--cyan); cursor: pointer; }
+.event-raw { margin-top: 8px; }
+.event-raw pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.event-preview { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; color: var(--text-muted); font-size: 14px; }
+.event-nav { justify-content: center; margin: 15px 0; }
+.turn-card.event-focus { border-color: var(--accent); scroll-margin-top: 14px; }
+.event-speech { background: var(--green-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
+.event-speech .msg-label { color: var(--green); }
+@media (max-width: 680px) {
+  #tab-events .card { padding: 16px; min-width: 0; }
+  #tab-events .segmented { flex-wrap: wrap; }
+  .event-open { display: flex; align-items: center; justify-content: space-between; width: 100%; flex-wrap: wrap; }
+}

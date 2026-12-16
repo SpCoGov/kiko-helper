@@ -6,6 +6,7 @@ import top.spco.kiko.ai.OpenAi;
 import top.spco.kiko.config.KikoAiConfig;
 import top.spco.kiko.config.KikoTelemetry;
 import top.spco.kiko.session.KikoHistory;
+import top.spco.kiko.session.KikoEventHistory;
 import top.spco.kiko.tool.SkillCatalog;
 import top.spco.kiko.web.KikoWebServer.Backend;
 import top.spco.kiko.web.KikoWebServer.LiveJob;
@@ -13,6 +14,9 @@ import top.spco.kiko.web.KikoWebServer.LiveSnapshot;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonPrimitive;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.io.IOException;
@@ -103,7 +107,12 @@ final class KikoWebChatView {
             var list = history.listAllChats(from, to, model, owner, extraOwnerIds, keyword, limit, offset);
             var arr = new JsonArray();
             for (var c : list) {
-                arr.add(chatSummaryToJson(c, names, live.onlineOwners()));
+                var item = chatSummaryToJson(c, names, live.onlineOwners());
+                if (KikoEventHistory.OWNER.equals(c.owner())) {
+                    var latest = history.listChatTurnsWindow(c.id(), 0, 1);
+                    item.addProperty("preview", eventPreview(lastEventPrompt(latest)));
+                }
+                arr.add(item);
             }
             out.addProperty("total", total);
             out.add("chats", arr);
@@ -196,7 +205,8 @@ final class KikoWebChatView {
                 revision = summary.updatedAt() + ":" + summary.turnCount() + ":" + summary.active() + ":" + summary.model()
                     + ":" + (note != null ? note.updatedAt() + ":" + note.throughTurn() : "0")
                     + ":" + maxTurnFin + ":" + maxModelId + ":" + maxToolId + ":" + history.maxChatTimingId(chatId) + ":" + envSig;
-                if (!onlyTurns && beforeTurnParam <= 0 && !clientRev.isEmpty() && clientRev.equals(revision)) {
+                if (beforeTurnParam > 0) revision += ":before:" + beforeTurnParam + ":" + turnLimit;
+                if (!onlyTurns && !clientRev.isEmpty() && clientRev.equals(revision)) {
                     var unchanged = new JsonObject();
                     unchanged.addProperty("unchanged", true);
                     unchanged.addProperty("revision", revision);
@@ -350,14 +360,22 @@ final class KikoWebChatView {
             // 系统提示词与当前对话玩家可用的技能检索目录（跨 5s 刷新复用缓存）
             var sysPromptJson = new JsonObject();
             sysPromptJson.addProperty("model", effectiveModel);
-            sysPromptJson.addProperty("text", KikoAgent.instructions(effectiveModel, ai, null));
+            boolean event = KikoEventHistory.OWNER.equals(summary.owner());
+            if (event) {
+                var muted = lastEventPrompt(turns).get("public_chat_disabled");
+                sysPromptJson.addProperty("permissionKnown", muted != null && muted.isJsonPrimitive());
+                sysPromptJson.addProperty("text", KikoAgent.worldEventInstructions(
+                    muted != null && muted.isJsonPrimitive() && muted.getAsBoolean()));
+            } else {
+                sysPromptJson.addProperty("text", KikoAgent.instructions(effectiveModel, ai, null));
+            }
             sysPromptJson.addProperty("enabledSkills", chatSkillsIndex);
             sysPromptJson.addProperty("builtinSkillsCount", chatBuiltinSkillsCount);
             sysPromptJson.addProperty("customSkillsCount", chatCustomSkillsCount);
             sysPromptJson.addProperty("scopedSkillsCount", chatScopedSkillsCount);
             out.add("systemPrompt", sysPromptJson);
 
-            out.add("contextWindow", buildContextWindowJson(history, chatId, activeJob, liveModelSnap, ai, effectiveModel));
+            out.add("contextWindow", buildContextWindowJson(history, chatId, activeJob, liveModelSnap, ai, effectiveModel, event));
             out.add("turns", turnsJson);
             out.add("unattachedModelCalls", unattachedModels);
             out.add("unattachedToolCalls", unattachedTools);
@@ -370,7 +388,7 @@ final class KikoWebChatView {
 
     private static JsonObject buildContextWindowJson(KikoHistory history, long chatId, LiveJob activeJob,
                                                      List<KikoTelemetry.ModelCall> liveModelSnap,
-                                                     KikoAiConfig ai, String effectiveModel) throws SQLException {
+                                                     KikoAiConfig ai, String effectiveModel, boolean event) throws SQLException {
         long beforeTurn = activeJob != null && activeJob.turnId() > 0 ? activeJob.turnId() : Long.MAX_VALUE;
         var counts = history.counts(chatId, beforeTurn);
         var agg = history.summarizeChatModelCalls(chatId);
@@ -413,7 +431,7 @@ final class KikoWebChatView {
         int compactThreshold = ai != null ? ai.compactThresholdTokens() : 32000;
         int maxOutputTokens = ai != null ? ai.maxOutputTokens() : KikoAiConfig.DEFAULT_MAX_OUTPUT_TOKENS;
         int maxToolCalls = ai != null ? ai.maxToolCalls() : KikoAgent.MAX_TOOL_CALLS;
-        int historyTurnsLimit = ai != null ? ai.historyTurns() : 5;
+        int historyTurnsLimit = event ? 0 : ai != null ? ai.historyTurns() : 5;
         Integer modelWindow = ai != null && !effectiveModel.isEmpty() ? ai.contextWindows().get(effectiveModel) : null;
 
         var ctxJson = new JsonObject();
@@ -447,7 +465,7 @@ final class KikoWebChatView {
         ctxJson.addProperty("historyTurnsLimit", historyTurnsLimit);
         ctxJson.addProperty("totalTurns", counts.total());
         ctxJson.addProperty("summarizedTurns", counts.summarized());
-        ctxJson.addProperty("pendingTurns", counts.pending());
+        ctxJson.addProperty("pendingTurns", event ? 0 : counts.pending());
         ctxJson.addProperty("carriedRawTurns", historyTurnsLimit == 0 ? 0 : Math.min(historyTurnsLimit, counts.pending()));
         ctxJson.addProperty("willFoldBeforeNextTurn", historyTurnsLimit > 0 && counts.pending() > historyTurnsLimit);
         ctxJson.addProperty("sessionRequests", agg.requests() + liveModelSnap.size());
@@ -498,6 +516,32 @@ final class KikoWebChatView {
             LOG.warn("按需读取工具调用内容失败", failure);
             throw new IOException("读取工具调用数据库失败。", failure);
         }
+    }
+
+    private static JsonObject lastEventPrompt(List<KikoHistory.TurnRecord> turns) {
+        if (!turns.isEmpty()) {
+            try {
+                var value = JsonParser.parseString(turns.getLast().prompt());
+                if (value.isJsonObject()) return value.getAsJsonObject();
+            } catch (JsonParseException ignored) {
+                // 旧记录可能只有文本，仍可按原文查看。
+            }
+        }
+        return new JsonObject();
+    }
+
+    private static String eventPreview(JsonObject prompt) {
+        int attacks = 0, hunger = 0;
+        if (prompt.get("events") instanceof JsonArray events) {
+            for (var el : events) {
+                if (!(el instanceof JsonObject e) || !(e.get("event") instanceof JsonPrimitive kind)) continue;
+                if ("attacked".equals(kind.getAsString())) attacks++;
+                if ("hunger".equals(kind.getAsString())) hunger++;
+            }
+        }
+        if (attacks + hunger == 0) return "麦泽的世界事件记录";
+        return "最近一轮 · " + (attacks > 0 ? "被攻击 " + attacks + " 次" : "")
+            + (attacks > 0 && hunger > 0 ? " · " : "") + (hunger > 0 ? "饥饿度下降 " + hunger + " 次" : "");
     }
 
     private static JsonObject chatSummaryToJson(KikoHistory.ChatSummary c, Map<String, String> names, Set<String> online) {

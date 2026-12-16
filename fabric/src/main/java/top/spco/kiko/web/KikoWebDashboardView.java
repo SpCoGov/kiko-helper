@@ -31,7 +31,7 @@ final class KikoWebDashboardView {
     private static final Logger LOG = LoggerFactory.getLogger(KikoWebDashboardView.class);
     private static final long QUOTA_CACHE_TTL_MILLIS = 60_000L;
 
-    private record QuotaCache(long fetchedAt, JsonObject payload) {}
+    private record QuotaCache(long fetchedAt, KikoAiConfig config, JsonObject payload) {}
 
     private final Backend backend;
     private final OpenAi.Transport quotaTransport;
@@ -304,11 +304,11 @@ final class KikoWebDashboardView {
     }
 
     private JsonObject readOfficialQuota(boolean forceRefresh, long now) {
+        KikoAiConfig ai = KikoWebServer.loadAiConfig(backend);
         QuotaCache prev = quotaCache;
-        if (!forceRefresh && prev != null && now - prev.fetchedAt() < QUOTA_CACHE_TTL_MILLIS) {
+        if (!forceRefresh && prev != null && prev.config().equals(ai) && now - prev.fetchedAt() < QUOTA_CACHE_TTL_MILLIS) {
             return prev.payload().deepCopy();
         }
-        KikoAiConfig ai = KikoWebServer.loadAiConfig(backend);
         boolean configured = ai != null && ((!ai.openAiProjectId().isEmpty() && !ai.openAiAdminKey().isEmpty())
             || ai.quotaSnapshot() != null);
         var official = new JsonObject();
@@ -332,7 +332,7 @@ final class KikoWebDashboardView {
             official.add("report", JsonNull.INSTANCE);
             official.addProperty("error", failure.getMessage());
         }
-        quotaCache = new QuotaCache(now, official);
+        quotaCache = new QuotaCache(now, ai, official);
         return official.deepCopy();
     }
 
@@ -354,7 +354,7 @@ final class KikoWebDashboardView {
         out.add("recentToolCalls", new JsonArray());
     }
 
-    private static long chooseBucketMillis(long from, long to, long now) {
+    static long chooseBucketMillis(long from, long to, long now) {
         long end = to > 0 ? to : now;
         if (from <= 0 || end <= from) return 86_400_000L;
         long span = end - from;

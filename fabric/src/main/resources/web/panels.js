@@ -15,22 +15,24 @@
     if (jobs.length === 0) {
       tag.textContent = "当前空闲";
       tag.className = "badge badge-neutral";
-      $("live-jobs-container").innerHTML = `<div class="empty-state">当前没有正在执行或排队的玩家任务。</div>`;
+      $("live-jobs-container").innerHTML = `<div class="empty-state">当前没有正在执行或排队的任务。</div>`;
     } else {
-      tag.textContent = `${jobs.length} 位玩家运行中`;
+      tag.textContent = `${jobs.length} 个任务运行中`;
       tag.className = "badge badge-warn";
       const rows = jobs.map((j) => {
+        const event = j.owner === "kiko:events";
+        const prompt = event ? KikoAdmin.eventBrief(j.prompt) : esc(j.prompt);
         const queuedInfo = j.queued && j.queued.length > 0
           ? `<div class="muted-note">排队待办 (${j.queued.length})：${esc(j.queued[0])}${j.queued.length > 1 ? " …" : ""}</div>`
           : "";
         return `<tr>
           <td>
-            <span class="dot ${j.online ? "dot-online" : "dot-offline"}"></span>
+            ${event ? "" : `<span class="dot ${j.online ? "dot-online" : "dot-offline"}"></span>`}
             <strong>${esc(j.ownerName)}</strong>
             ${j.chatId > 0 ? `<span class="badge badge-neutral">#${j.chatId}</span>` : ""}
           </td>
           <td><code>${esc(j.model || "默认")}</code> ${j.modelRound > 0 ? `<span class="muted-note">第${j.modelRound}轮</span>` : ""}</td>
-          <td><div>${esc(j.prompt)}</div>${queuedInfo}</td>
+          <td>${event && j.chatId && j.turnId ? `<button type="button" class="link-btn" data-event-chat="${j.chatId}" data-turn="${j.turnId}">${prompt}</button>` : prompt}${queuedInfo}</td>
           <td><span class="badge badge-info">${esc(j.progress)}</span></td>
           <td class="num">${fmtDurationSec(j.elapsedSeconds)}</td>
           <td class="num">
@@ -100,12 +102,12 @@
 
     const owners = data.byOwner || [];
     $("overview-owners-table").innerHTML = owners.length === 0
-      ? `<div class="empty-state">暂无玩家消耗数据。</div>`
+      ? `<div class="empty-state">暂无对话消耗数据。</div>`
       : `<table>
-        <thead><tr><th>玩家</th><th class="num">对话轮数</th><th class="num">API请求</th><th class="num">总Token</th><th class="num">预估费用</th></tr></thead>
+        <thead><tr><th>来源</th><th class="num">对话轮数</th><th class="num">API请求</th><th class="num">总Token</th><th class="num">预估费用</th></tr></thead>
         <tbody>${owners.map((o) => `<tr>
           <td>
-            <span class="dot ${o.online ? "dot-online" : "dot-offline"}"></span>
+            ${o.owner === "kiko:events" ? "" : `<span class="dot ${o.online ? "dot-online" : "dot-offline"}"></span>`}
             <button type="button" class="link-btn" data-jump-owner="${esc(o.owner)}" title="${esc(o.owner)}">${esc(o.ownerName || o.owner)}</button>
           </td>
           <td class="num">${fmtInt(o.turnCount)}</td>

@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/base.css">
   <link rel="stylesheet" href="/app.css">
   <link rel="stylesheet" href="/config.css">
+  <link rel="stylesheet" href="/events.css">
 </head>
 <body>
   <!-- 登录视图 -->
@@ -122,6 +123,7 @@
         总览与实时任务 <span id="live-count-pill" class="pill hidden">0</span>
       </button>
       <button type="button" data-tab="chats">所有用户对话</button>
+      <button type="button" data-tab="events">世界事件</button>
       <button type="button" data-tab="tools">工具调用分析</button>
       <button type="button" data-tab="skills">技能目录与使用</button>
       <button type="button" data-tab="quota">额度与计费</button>
@@ -138,7 +140,7 @@
           <div class="card-header">
             <div>
               <h2>实时对话与任务队列</h2>
-              <p class="card-sub">当前正在执行的玩家提问、待办队列与分流消息，支持单独终止异常任务</p>
+              <p class="card-sub">查看玩家提问、世界事件和待办队列，支持单独终止任务</p>
             </div>
             <span id="live-summary-tag" class="badge badge-neutral">空闲</span>
           </div>
@@ -177,8 +179,8 @@
             <div class="card">
               <div class="card-header">
                 <div>
-                  <h2>玩家使用量排行</h2>
-                  <p class="card-sub">点击玩家可查看其全部历史对话</p>
+                  <h2>对话使用量排行</h2>
+                  <p class="card-sub">点击玩家或世界事件查看历史对话</p>
                 </div>
               </div>
               <div id="overview-owners-table" class="table-wrap"></div>
@@ -219,6 +221,58 @@
 
           <div class="card chat-detail-pane" id="chat-detail-pane">
             <div class="empty-state">请从左侧选择一段用户对话，查看上下文窗口详情、系统提示词、压缩摘要与完整问答轨迹。</div>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-events" class="tab-pane hidden" aria-label="世界事件">
+        <div class="event-heading">
+          <div><h2>世界事件</h2><p class="card-sub">按通知轮次统计，同一轮可包含多次受击或饥饿变化。</p></div>
+          <div class="cfg-actions">
+            <button type="button" id="event-settings-toggle" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="event-settings">管理订阅</button>
+            <button type="button" id="event-chats" class="btn btn-primary btn-sm">全部事件对话</button>
+          </div>
+        </div>
+        <div id="event-subscriptions" class="event-tags" aria-live="polite"></div>
+        <div id="event-settings" class="cfg-scope hidden">
+          <div id="event-fields"></div>
+          <div class="cfg-bar">
+            <span id="event-settings-state" class="muted-note" role="status"></span>
+            <div class="cfg-actions">
+              <button type="button" id="event-reload" class="btn btn-ghost btn-sm">重新读取</button>
+              <button type="button" id="event-save" disabled class="btn btn-primary btn-sm">保存订阅</button>
+            </div>
+          </div>
+        </div>
+        <div id="event-error" role="alert" class="hidden"></div>
+        <div id="event-kpis" class="kpi-grid"></div>
+        <div class="card">
+          <div class="card-header">
+            <div><h2>事件消耗趋势</h2><p class="card-sub">按通知时间统计。包含两类事件的通知单独列出，每次请求只计算一次。</p></div>
+            <div id="event-metrics" class="segmented segmented-sm">
+              <button type="button" data-value="tokens" class="active">Token 用量</button>
+              <button type="button" data-value="requests">API 请求</button>
+              <button type="button" data-value="cost">预估费用</button>
+            </div>
+          </div>
+          <div id="event-chart"></div>
+          <div id="event-breakdown" class="table-wrap"></div>
+        </div>
+        <div class="card" id="event-history">
+          <div class="card-header">
+            <div><h2>事件历史</h2><p class="card-sub">每条记录对应一轮对话。按类型筛选时会保留包含该类型的混合通知。</p></div>
+            <div id="event-kinds" class="segmented segmented-sm">
+              <button type="button" data-value="" class="active">全部</button>
+              <button type="button" data-value="attacked">被攻击</button>
+              <button type="button" data-value="hunger">饥饿度</button>
+              <button type="button" data-value="mixed">混合通知</button>
+            </div>
+          </div>
+          <div id="event-rows"></div>
+          <div class="chats-pager">
+            <button type="button" id="event-prev" class="btn btn-ghost btn-xs">上一页</button>
+            <span id="event-pages" class="muted-note"></span>
+            <button type="button" id="event-next" class="btn btn-ghost btn-xs">下一页</button>
           </div>
         </div>
       </section>
@@ -403,6 +457,7 @@
   <script src="/chats.js"></script>
   <script src="/panels.js"></script>
   <script src="/config.js"></script>
+  <script src="/events.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

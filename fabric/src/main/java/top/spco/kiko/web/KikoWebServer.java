@@ -8,6 +8,7 @@ import top.spco.kiko.config.KikoSettings;
 import top.spco.kiko.config.KikoStorage;
 import top.spco.kiko.config.KikoTelemetry;
 import top.spco.kiko.session.KikoHistory;
+import top.spco.kiko.session.KikoEventHistory;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
@@ -258,6 +259,21 @@ public final class KikoWebServer implements AutoCloseable {
                 if (!"GET".equals(method)) { sendJson(exchange, 405, errorJson("不支持的请求方法。")); return; }
                 sendJson(exchange, 200, dashboardView.buildDashboard(params, now));
             }
+            case "/api/events" -> {
+                if (!"GET".equals(method)) { sendJson(exchange, 405, errorJson("不支持的请求方法。")); return; }
+                var file = backend.storagePaths().chatsDb();
+                long from = longParam(params, "from", 0);
+                long to = longParam(params, "to", 0);
+                try (var history = file != null && Files.isRegularFile(file) ? new KikoHistory(file) : null) {
+                    sendJson(exchange, 200, KikoEventHistory.read(history, from, to,
+                        params.getOrDefault("model", "").strip(), KikoWebDashboardView.chooseBucketMillis(from, to, now),
+                        Math.clamp(longParam(params, "tzOffset", 0), -840, 840), params.getOrDefault("kind", ""),
+                        Math.clamp(longParam(params, "limit", 15), 1, 50),
+                        Math.clamp(longParam(params, "offset", 0), 0, Integer.MAX_VALUE)));
+                } catch (java.sql.SQLException error) {
+                    throw new IOException("读取事件记录失败", error);
+                }
+            }
             case "/api/chats" -> {
                 if (!"GET".equals(method)) { sendJson(exchange, 405, errorJson("不支持的请求方法。")); return; }
                 sendJson(exchange, 200, chatView.buildChatsList(params));
@@ -400,11 +416,11 @@ public final class KikoWebServer implements AutoCloseable {
                 resource = "/web/index.html";
                 contentType = "text/html; charset=utf-8";
             }
-            case "/base.css", "/app.css", "/config.css" -> {
+            case "/base.css", "/app.css", "/config.css", "/events.css" -> {
                 resource = "/web" + path;
                 contentType = "text/css; charset=utf-8";
             }
-            case "/core.js", "/tools.js", "/chats.js", "/panels.js", "/config.js", "/app.js" -> {
+            case "/core.js", "/tools.js", "/chats.js", "/panels.js", "/config.js", "/events.js", "/app.js" -> {
                 resource = "/web" + path;
                 contentType = "application/javascript; charset=utf-8";
             }
@@ -450,6 +466,7 @@ public final class KikoWebServer implements AutoCloseable {
     }
 
     static String displayName(String owner, String storedName, Map<String, String> knownNames) {
+        if (KikoEventHistory.OWNER.equals(owner)) return "世界事件";
         if ("console".equalsIgnoreCase(owner)) return "Console";
         if (storedName != null && !storedName.isBlank()) return storedName;
         if (owner != null && knownNames != null) {

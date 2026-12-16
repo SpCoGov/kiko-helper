@@ -22,6 +22,7 @@
   function showLogin(errMsg = "") {
     state.authenticated = false;
     KikoAdmin.resetConfig();
+    KikoAdmin.resetEvents();
     syncViewportLock();
     stopAutoRefresh();
     $("app-view").classList.add("hidden");
@@ -55,6 +56,8 @@
         } else if (state.activeTab === "chats") {
           loadChats(false, true);
           if (state.selectedChatId > 0) loadChatDetail(state.selectedChatId, true);
+        } else if (state.activeTab === "events") {
+          KikoAdmin.loadEvents(true);
         } else if (state.activeTab === "skills") {
           loadSkills(true);
         } else if (state.activeTab === "config") {
@@ -93,7 +96,9 @@
     }
     if (state.activeTab === "chats") {
       await loadChats(resetChatOffset, false);
-      if (state.selectedChatId > 0) await loadChatDetail(state.selectedChatId, false);
+      if (state.selectedChatId > 0) await loadChatDetail(state.selectedChatId, false, resetChatOffset ? 0 : state.focusTurn);
+    } else if (state.activeTab === "events") {
+      await KikoAdmin.loadEvents(false, resetChatOffset);
     } else if (state.activeTab === "skills") {
       await loadSkills(false);
     } else if (state.activeTab === "quota") {
@@ -104,19 +109,21 @@
     if (manual) showToast("数据已刷新");
   }
 
-  function switchTab(tab) {
+  function switchTab(tab, focusTurn = 0) {
     state.activeTab = tab;
     syncViewportLock();
     document.querySelectorAll("#nav-tabs button").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.tab === tab);
     });
     document.querySelector(".filter-bar").classList.toggle("hidden", tab === "config");
-    ["overview", "chats", "tools", "skills", "quota", "storage", "config"].forEach((name) => {
+    ["overview", "chats", "events", "tools", "skills", "quota", "storage", "config"].forEach((name) => {
       $("tab-" + name).classList.toggle("hidden", name !== tab);
     });
     if (tab === "chats") {
       loadChats(false);
-      if (state.selectedChatId > 0) loadChatDetail(state.selectedChatId, false);
+      if (state.selectedChatId > 0) loadChatDetail(state.selectedChatId, false, focusTurn);
+    } else if (tab === "events") {
+      KikoAdmin.loadEvents();
     } else if (tab === "tools" && state.toolFilter) {
       loadFilteredToolCalls();
     } else if (tab === "skills") {

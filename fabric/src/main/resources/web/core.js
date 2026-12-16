@@ -211,6 +211,7 @@
       case "running": return `<span class="badge badge-warn">执行中</span>`;
       case "cancelled": return `<span class="badge badge-neutral">已取消</span>`;
       case "failed": return `<span class="badge badge-err">失败</span>`;
+      case "skipped": return `<span class="badge badge-neutral">未发送</span>`;
       default: return `<span class="badge badge-neutral">${esc(status)}</span>`;
     }
   }

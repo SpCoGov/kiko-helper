@@ -55,7 +55,7 @@
           <div class="chat-item${c.id === state.selectedChatId ? " selected" : ""}" data-chat-id="${c.id}">
             <div class="chat-item-top">
               <div>
-                <span class="dot ${c.online ? "dot-online" : "dot-offline"}"></span>
+                ${c.owner === "kiko:events" ? "" : `<span class="dot ${c.online ? "dot-online" : "dot-offline"}"></span>`}
                 <strong>${esc(c.ownerName)}</strong>
                 <span class="muted-note">#${c.id}</span>
               </div>
@@ -84,9 +84,10 @@
   /**
    * 加载单段对话详情，在自动刷新时携带 revision 校验并保持详情面板滚动位置。
    */
-  async function loadChatDetail(chatId, isAuto = false) {
+  async function loadChatDetail(chatId, isAuto = false, focusTurn = 0) {
     if (isAuto && loadingPanels.has("detail") && state.selectedChatId === chatId) return;
     const switchingChat = state.selectedChatId !== chatId;
+    if (!isAuto || switchingChat) state.focusTurn = focusTurn;
     state.selectedChatId = chatId;
     if (switchingChat || !isAuto) {
       ++state.reqSeq.older;
@@ -108,6 +109,7 @@
         turnLimit: String(CHAT_TURNS_PAGE_SIZE),
         omitToolIo: "1"
       });
+      if (state.focusTurn) qs.set("beforeTurn", String(state.focusTurn + 1));
       if (isAuto && !switchingChat && state.chatDetailRev && state.renderedChatId === chatId) {
         qs.set("rev", state.chatDetailRev);
       }
@@ -123,6 +125,15 @@
       const paneScrollTop = pane.scrollTop;
       const pageScrollTop = document.scrollingElement.scrollTop;
       const fullyApplied = renderChatDetail(detail, isAuto && !switchingChat);
+      if (focusTurn && state.activeTab === "chats") {
+        const target = $("turn-card-" + focusTurn);
+        if (target) {
+          target.classList.add("event-focus");
+          KikoAdmin.scrollToEvent(target);
+        } else {
+          showToast("该轮对话已不存在");
+        }
+      }
       if (preserveScroll) {
         pane.scrollTop = paneScrollTop;
         document.scrollingElement.scrollTop = pageScrollTop;
@@ -195,7 +206,7 @@
     }
   }
 
-  function renderContextWindowCard(ctx) {
+  function renderContextWindowCard(ctx, event = false) {
     if (!ctx) return "";
     const hasInput = Number(ctx.lastInputTokens) >= 0;
     const compactThreshold = Number(ctx.compactThresholdTokens || 0);
@@ -226,7 +237,7 @@
       <div class="context-card">
         <div class="context-header">
           <div class="context-title">
-            <span>上下文窗口与会话记忆详情</span>
+            <span>${event ? "上下文窗口与事件用量" : "上下文窗口与会话记忆详情"}</span>
             <span class="muted-note">(${esc(ctx.tokenSource || "—")})</span>
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
@@ -254,9 +265,13 @@
 
         <div class="context-grid">
           <div class="context-item">
+            ${event ? `<div class="context-item-label">事件上下文</div>
+              <div class="context-item-value">每轮独立处理</div>
+              <div class="context-item-sub">不会自动带入之前的通知和回复</div>` : `
             <div class="context-item-label">携带原始轮次 / 记忆窗口</div>
             <div class="context-item-value">${fmtInt(ctx.carriedRawTurns)} / ${fmtInt(ctx.historyTurnsLimit)} 轮</div>
             <div class="context-item-sub">总计 ${fmtInt(ctx.totalTurns)} 轮 · 已摘要 ${fmtInt(ctx.summarizedTurns)} · 未摘要 ${fmtInt(ctx.pendingTurns)}</div>
+            `}
           </div>
           <div class="context-item">
             <div class="context-item-label">模型窗口与单轮配额</div>
@@ -373,6 +388,8 @@
     }
 
     const promptText = String(t.prompt || "").trim();
+    const event = state.selectedChatDetail?.chat.owner === "kiko:events";
+    const eventContent = event && KikoAdmin.eventPrompt(promptText);
     const answerText = String(t.answer || "").trim() || (t.status === "running" ? "（正在执行中…）" : "（无文本回复）");
     const fp = computeTurnFingerprint(t, turnNumber, defaultOpenTrace);
 
@@ -387,13 +404,14 @@
           </span>
         </div>
         <div class="msg-block msg-user">
-          <div class="msg-label">玩家提问</div>
-          ${renderMsgBodyHtml(promptText, `turn-${t.id}-u`)}
+          <div class="msg-label">${event ? (t.status === "skipped" ? "未发送的通知" : "世界事件通知") : "玩家提问"}</div>
+          ${eventContent || renderMsgBodyHtml(promptText, `turn-${t.id}-u`)}
         </div>
         <div class="msg-block msg-assistant">
-          <div class="msg-label">麦泽回复</div>
+          <div class="msg-label">${event ? "麦泽处理记录 · 仅内部可见" : "麦泽回复"}</div>
           ${renderMsgBodyHtml(answerText, `turn-${t.id}-a`)}
         </div>
+        ${event ? KikoAdmin.eventSpeech(tCalls) : ""}
         ${traceHtml}
       </div>
     `;
@@ -433,6 +451,7 @@
    */
   function renderChatDetail(detail, isAuto = false) {
     const c = detail.chat;
+    const event = c.owner === "kiko:events";
     const note = detail.note;
     const sys = detail.systemPrompt;
     const ctx = detail.contextWindow;
@@ -468,17 +487,18 @@
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
           <h3>对话 #${c.id} · ${esc(c.ownerName)}</h3>
           <div>
-            ${c.active ? `<span class="badge badge-ok">玩家当前选中会话</span>` : `<span class="badge badge-neutral">历史归档会话</span>`}
+            ${event ? '<button type="button" class="btn btn-secondary btn-xs" data-event-back>返回世界事件</button>' : ""}
+            ${c.active ? `<span class="badge badge-ok">${event ? "事件会话" : "玩家当前选中会话"}</span>` : `<span class="badge badge-neutral">历史归档会话</span>`}
             ${c.model ? `<span class="badge badge-info">${esc(c.model)}</span>` : ""}
           </div>
         </div>
         <div class="muted-note">
-          玩家标识: <code>${esc(c.owner)}</code> · 共 ${fmtInt(c.turnCount)} 轮问答 · 创建: ${esc(fmtTime(c.createdAt))} · 最近更新: ${esc(fmtTime(c.updatedAt))}
+          ${event ? "事件来源" : "玩家标识"} <code>${esc(c.owner)}</code> · 共 ${fmtInt(c.turnCount)} 轮对话 · 创建: ${esc(fmtTime(c.createdAt))} · 最近更新: ${esc(fmtTime(c.updatedAt))}
         </div>
       </div>
     `;
 
-    const ctxHtml = renderContextWindowCard(ctx);
+    const ctxHtml = renderContextWindowCard(ctx, event);
 
     let sysHtml = "";
     if (sys && sys.text) {
@@ -494,7 +514,8 @@
       sysHtml = `
         <details id="chat-sys-prompt" class="sys-box"${state.sysPromptOpen ? " open" : ""}>
           <summary>系统提示词与可用技能目录（生效模型: <code>${esc(sys.model || "默认")}</code> · ${fmtInt(sysTrimmed.length)} 字符 · ${skillSummaryLabel} · 点击展开/收起）</summary>
-          <div class="sys-section-label">主对话系统提示词（System Prompt）</div>
+          <div class="sys-section-label">${event ? "事件" : "主对话"}系统提示词（System Prompt）</div>
+          ${event ? `<p class="muted-note">${sys.permissionKnown ? "按当前查看范围最后一轮的发言权限重建。" : "旧记录没有保存发言权限，以下按默认权限展示。"}</p>` : ""}
           <div class="sys-text">${esc(sysTrimmed)}</div>
           ${skillsTrimmed
             ? `<div class="sys-section-label">已启用技能检索目录（注入至 load_skill 工具定义，供模型发现并按需读取步骤）</div><div class="sys-text">${esc(skillsTrimmed)}</div>`
@@ -547,6 +568,7 @@
         <div id="chat-note-box">${noteHtml}</div>
         <div id="older-turns-box">${buildOlderTurnsBarHtml()}</div>
         <div id="chat-turns-list">${turnsContent}</div>
+        ${state.focusTurn ? '<div class="event-nav"><button type="button" class="btn btn-secondary btn-sm" data-event-back>返回事件历史</button><button type="button" class="btn btn-ghost btn-sm" data-event-latest>查看最新对话</button></div>' : ""}
         <div id="chat-unattached-box">${unattachedHtml}</div>
       `;
       $("chat-detail-header-box").dataset.renderedSig = headerHtml;
