@@ -142,6 +142,8 @@ public final class AgentStore implements AutoCloseable {
     private final AgentFlow flow;
     /** 校验手工操作并计算目标状态的编辑组件。 */
     private final AgentTaskEditor editor;
+    /** 处理用户答复和原会话续接的组件。 */
+    private final AgentContinuations continuations;
 
     /**
      * 使用系统时钟打开存档。自动补齐旧库字段，并在同一启动事务中恢复上次中断的执行。
@@ -172,6 +174,7 @@ public final class AgentStore implements AutoCloseable {
             progress = new AgentProgress(db, states, plans, memories);
             flow = new AgentFlow(db, states, plans, progress);
             editor = new AgentTaskEditor(db, states, plans, flow, progress);
+            continuations = new AgentContinuations(db, states, plans, flow, memories, queries);
             db.transaction(() -> {
                 AgentSchema.migrate(db);
                 states.recover(true);
@@ -216,6 +219,8 @@ public final class AgentStore implements AutoCloseable {
             case "memory" -> memories.memory(num(p, "id"));
             case "create" -> queries.task(editor.create(actor, p));
             case "plan", "criteria", "condition" -> queries.task(flow.configure(actor, action, p));
+            case "answer" -> queries.task(continuations.answer(actor, p));
+            case "question" -> queries.question(num(p, "id"));
             case "edit", "pause", "resume", "cancel", "link", "share", "review", "complete", "verify",
                 "retry", "wake", "reschedule" -> queries.task(editor.modify(actor, action, p));
             case "remember", "correct", "forget", "confirm" -> memories.remember(actor, action, p);
@@ -245,6 +250,68 @@ public final class AgentStore implements AutoCloseable {
      */
     public synchronized String recall(Actor actor, String prompt) throws SQLException {
         return memories.recall(actor, prompt);
+    }
+
+    /**
+     * 列出仍需答复的问题，按问题编号从小到大排列。
+     *
+     * @param owner 委托人标识，{@code *} 表示所有人
+     * @return 最多 50 条带任务版本和选项的问题
+     * @throws SQLException 查询待答问题失败
+     */
+    synchronized JsonArray pending(String owner) throws SQLException {
+        return queries.pending(owner);
+    }
+
+    /**
+     * 按是否需要用户回答选择提问或定时等待。条件等待请使用带工具名的重载。
+     *
+     * @param actor 当前操作人的身份和会话上下文
+     * @param run 后台执行凭据，前台首次挂起时为 {@code null}
+     * @param original 前台任务的原始请求
+     * @param asking 为真时提问，为假时按时间等待
+     * @param args 进度及问题或唤醒设置
+     * @return 挂起后的任务快照
+     * @throws IllegalArgumentException 会话、身份或等待参数不符合要求
+     * @throws AgentStore.Conflict 后台执行权已失效
+     * @throws SQLException 读写当前存档的数据库失败
+     */
+    synchronized JsonObject suspend(Actor actor, Run run, String original, boolean asking, JsonObject args) throws SQLException {
+        return suspend(actor, run, original, asking ? "ask_user" : "wait_for", args);
+    }
+
+    /**
+     * 挂起当前步骤，或为前台对话新建可恢复的记录。等待期间释放执行权和物资预留。
+     *
+     * @param actor 当前操作人的身份和会话上下文
+     * @param run 当前执行凭据，前台首次挂起时为 {@code null}
+     * @param original 首次挂起前的用户请求
+     * @param tool {@code ask_user}、{@code wait_for} 或 {@code wait_until}
+     * @param args 包含进度及相应问题、定时或条件的工具参数
+     * @return 包含等待状态和已登记问题的任务快照
+     * @throws IllegalArgumentException 身份不符、参数无效或存在未核实的操作
+     * @throws AgentStore.Conflict 后台执行权已失效
+     * @throws SQLException 读写当前存档的数据库失败
+     */
+    synchronized JsonObject suspend(Actor actor, Run run, String original, String tool, JsonObject args) throws SQLException {
+        return db.transaction(() -> {
+            if (run != null) check(run);
+            return queries.task(continuations.suspend(actor, run, original, tool, args));
+        });
+    }
+
+    /**
+     * 在验证执行权后构造恢复原会话的提示，包含等待前进度及已回答的问题。
+     *
+     * @param run 当前步骤的执行凭据
+     * @return 仅用于原委托人原会话的提示文本
+     * @throws IllegalArgumentException 任务不是会话续接记录
+     * @throws AgentStore.Conflict 执行权已失效
+     * @throws SQLException 读写当前存档的数据库失败
+     */
+    synchronized String continuation(Run run) throws SQLException {
+        check(run);
+        return continuations.continuation(run);
     }
 
     /**
@@ -423,6 +490,22 @@ public final class AgentStore implements AutoCloseable {
         return db.transaction(() -> {
             check(run);
             return work.run();
+        });
+    }
+
+    /**
+     * 把中断的会话续接转为待核实，防止重启后自动重复回复。
+     *
+     * @param run 当前步骤的执行凭据
+     * @param reason 写入任务记录的原因
+     * @throws AgentStore.Conflict 执行权已失效或任务不属于会话续接
+     * @throws SQLException 保存中断状态或历史失败
+     */
+    synchronized void interruptedChat(Run run, String reason) throws SQLException {
+        withRun(run, () -> {
+            states.interruptChat(run.task, excerpt(reason));
+            db.log(run.task, SELF, "checkpoint", excerpt(reason), AgentTaskState.REVIEW.code);
+            return null;
         });
     }
 

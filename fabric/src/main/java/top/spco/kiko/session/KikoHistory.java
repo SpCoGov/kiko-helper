@@ -198,6 +198,12 @@ public final class KikoHistory implements AutoCloseable {
         }
     }
 
+    boolean ownsChat(String owner,long id) throws SQLException {
+        try(var s=query("SELECT 1 FROM chats WHERE owner=? AND id=?",owner,id);var r=s.executeQuery()){
+            return r.next();
+        }
+    }
+
     public Chat inputChat(String owner, int idleMinutes, long now) throws SQLException {
         return hasRecentActivity(owner, idleMinutes, now) ? findActive(owner) : null;
     }
