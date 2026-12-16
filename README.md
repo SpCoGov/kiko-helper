@@ -34,7 +34,7 @@ Windows PowerShell：
 .\fabric\gradlew.bat -p fabric build
 ```
 
-构建会自动执行标准 JUnit 测试。原有 `javaChecks` 命令仍可用。分组结果见 `fabric/build/reports/tests/test/index.html`。构建完成后，将 `fabric/build/libs/kiko-helper-0.3.0.jar` 放入服务端 `mods/`，同一台服务端只保留一个版本的 Kiko。
+构建会自动执行标准 JUnit 测试。原有 `javaChecks` 命令仍可用。分组结果见 `fabric/build/reports/tests/test/index.html`。构建完成后，将 `fabric/build/libs/kiko-helper-0.3.1.jar` 放入服务端 `mods/`，同一台服务端只保留一个版本的 Kiko。
 
 | 测试范围 | 在仓库根目录执行 |
 |---|---|

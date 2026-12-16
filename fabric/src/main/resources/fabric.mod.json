@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "kiko_helper",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "name": "Kiko Helper",
   "description": "Minecraft Java 纯服务端 AI 助手模组，支持按任务上线、自动停服、实体寻路、仓库盘点与潜影盒流转、合成计算、种子定位、投影核料及 Carpet 联动。",
   "authors": ["SpCo"],
