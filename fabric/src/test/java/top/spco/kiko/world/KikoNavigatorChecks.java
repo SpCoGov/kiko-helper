@@ -14,14 +14,17 @@ import top.spco.kiko.world.KikoNavigator.WorldView;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.state.properties.DoorHingeSide;
+import net.minecraft.world.phys.Vec3;
 import java.nio.file.Path;
 import java.util.AbstractList;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -39,7 +42,104 @@ public final class KikoNavigatorChecks {
         checkThreatCache();
         checkCaptureBudget();
         checkLiveArrival();
+        checkPathParticles();
         checkPathfindingAndWalkTool(memory);
+    }
+
+    private static List<ClientboundLevelParticlesPacket> packets(KikoPathParticles line) {
+        var out = new ArrayList<ClientboundLevelParticlesPacket>();
+        for (var packet : line.bundle().subPackets()) out.add((ClientboundLevelParticlesPacket) packet);
+        assert out.size() <= KikoPathParticles.MAX_POINTS;
+        return out;
+    }
+
+    private static void checkPathParticles() {
+        var start = new Vec3(.5, 64, .5);
+        var walk = new KikoPathParticles(start, false);
+        walk.step(start.add(0, 0, 2), false);
+        assert packets(walk).size() == 8;
+        walk.step(start.add(3, 0, 2), true);
+        var steps = packets(walk);
+        assert steps.stream().allMatch(p -> p.x() == .5 || p.z() == 2.5);
+        assert steps.stream().anyMatch(p -> p.y() > 65);
+        assert steps.getLast().x() == 3.5;
+        walk.to(start.add(2_000_000, 0, 0));
+        assert walk.full() && packets(walk).getLast().x() < 64;
+
+        var goal = new BlockPos(2000, 64, 0);
+        var open = new KikoFlightPlanner((x, y, z) -> x >= 30 ? Cell.UNLOADED : Cell.PASSABLE);
+        var flight = new KikoPathParticles(start, true);
+        var leg = open.plan(start, Vec3.ZERO, goal, null, true);
+        leg.plotOpen(flight, start, goal);
+        var air = packets(flight);
+        assert air.getLast().x() > 20 && air.getLast().x() < 30 && air.getLast().y() > 66;
+        assert !air.getFirst().particle().equals(steps.getFirst().particle());
+        var waiting = new KikoPathParticles(start, true);
+        var edge = start.add(24, 0, 0);
+        open.plan(edge, Vec3.ZERO, goal, null, true).plotOpen(waiting, edge, goal);
+        assert packets(waiting).isEmpty();
+
+        var cave = new KikoCaveFlight((x,y,z) -> y < 64 || y >= 81 || Math.abs(z) > 4
+            || y < 76 && (x != 0 || z != 0) ? Cell.SOLID : Cell.PASSABLE);
+        var exit = new BlockPos(110, 76, 0);
+        var climb = cave.route(start, Vec3.ZERO, exit, true, true, 0);
+        var shaft = new KikoPathParticles(start, true);
+        cave.plot(shaft, climb, exit);
+        var points = packets(shaft);
+        assert points.stream().anyMatch(p -> p.y() >= 77 && p.x() > 5);
+        // 长航线现已包含 110 格外的落地段。只允许在起飞井和落点上方低于出口高度。
+        assert points.stream().allMatch(p -> p.y() >= 77 || p.x() == start.x && p.z() == start.z
+            || p.x() == exit.getX() + .5 && p.z() == exit.getZ() + .5);
+        assert points.getLast().x() == exit.getX() + .5 && points.getLast().y() < 77;
+        assert cave.ascending() && cave.plans() == 1;
+
+        // 试探点与选中的航线不能串成一条折线。失败和折返各有自己的颜色。
+        var probes = new KikoPathParticles.Search();
+        var wall = new KikoFlightPlanner((x,y,z) -> x == 88 && Math.abs(z) < 8 ? Cell.SOLID : Cell.PASSABLE,
+            probes, null);
+        var detour = wall.plan(start, Vec3.ZERO, goal, null, true);
+        var frame = new KikoPathParticles(start, true);
+        probes.plot(frame);
+        detour.plotOpen(frame, start, goal);
+        var preview = packets(frame);
+        assert preview.stream().map(ClientboundLevelParticlesPacket::particle).distinct().count() == 3;
+        assert preview.stream().anyMatch(p -> p.x() > 90 && Math.abs(p.z()) > 10);
+        var returning = new KikoPathParticles(start, true);
+        returning.backtrack(start.add(-12, 0, 0));
+        var back = packets(returning);
+        assert back.size() >= 20;
+        assert preview.stream().noneMatch(p -> p.particle().equals(back.getFirst().particle()));
+        // 搜索点较多时，加密后的航线也应一直画到 128 格的探测边界。
+        var clear = new KikoFlightPlanner((x,y,z) -> Cell.PASSABLE, probes, null);
+        var straight = clear.plan(start, Vec3.ZERO, goal, null, true);
+        var dense = new KikoPathParticles(start, true);
+        probes.plot(dense);
+        int samples = packets(dense).size();
+        assert samples >= 16;
+        straight.plotOpen(dense, start, goal);
+        var dots = packets(dense);
+        assert dots.size() - samples >= 90 && dots.getLast().x() == start.x + 128;
+        for (int i = samples + 1; i < dots.size(); i++) {
+            var p = dots.get(i);
+            assert p.x() - dots.get(i - 1).x() <= (p.x() <= start.x + 12 ? .5 : 2);
+        }
+        probes.clear();
+        for (int i = 0; i < 2000; i++) probes.visit(start.add(i, 0, 0), false);
+        double lastX = 0;
+        int frames = 0;
+        while (probes.pending()) {
+            var batch = new KikoPathParticles(start, true);
+            probes.plot(batch);
+            for (var point : packets(batch)) {
+                assert point.x() > lastX;
+                lastX = point.x();
+            }
+            assert ++frames <= 4;
+        }
+        assert frames >= 2 && lastX > 1900;
+        probes.visit(start, true);
+        probes.clear();
+        assert !probes.pending();
     }
 
     private static void checkCaptureBudget() {
@@ -551,7 +651,23 @@ public final class KikoNavigatorChecks {
         assert parsedCmd.error() == null && parsedCmd.stops().size() == 3
             && parsedCmd.stops().get(0).pos().equals(new BlockPos(10, 64, 0))
             && parsedCmd.stops().get(2).pos().equals(new BlockPos(3, 1, -2))
-            && parsedCmd.stops().get(2).range() == 4;
+            && parsedCmd.stops().get(2).range() == 4 && !parsedCmd.particles();
+        var visible = KikoNavigator.parseCommandStops(null, "10 64 0, 20 64 5 -> ~3 ~1 ~-2 @4 true ");
+        assert visible.particles() && visible.stops().equals(parsedCmd.stops());
+        var hidden = KikoNavigator.parseCommandStops(null, "10 64 0, 20 64 5 -> ~3 ~1 ~-2 4 false");
+        assert hidden.equals(parsedCmd);
+        assert KikoNavigator.parseCommandStops(null, "1 64 0 true").particles();
+        assert KikoNavigator.parseCommandStops(null, "1 64 0 true, 2 64 0").error() != null;
+        assert KikoNavigator.parseCommandStops(null, "1 64 0 true false").error() != null;
+        assert KikoNavigator.parseCommandStops(null, "1 64 0 @17 true").error() != null;
+        assert KikoNavigator.parseCommandStops(null, "1 64 0 on").error() != null;
+        for (var travel : List.of(KikoNavigator.Travel.AUTO, KikoNavigator.Travel.WALK,
+            KikoNavigator.Travel.FLY, KikoNavigator.Travel.fly(0), KikoNavigator.Travel.fly(7))) {
+            var enabled = travel.withParticles(true);
+            assert !travel.particles() && enabled.particles();
+            assert enabled.mode() == travel.mode() && enabled.maxRockets() == travel.maxRockets();
+            assert enabled.withParticles(false).equals(travel);
+        }
 
         try (var subTools = new KikoTools(memory, AI, (name, input) -> Map.of(), false)) {
             assert subTools.definitions(null).stream().noneMatch(d -> d.get("name").getAsString().equals("kiko_walk_to"));

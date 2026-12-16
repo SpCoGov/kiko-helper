@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * 麦泽、工作分身与 Carpet 假人统一寻路导航门面：负责解析单点或多途经点参数、管理活动行程生命周期、
@@ -37,6 +38,7 @@ public final class KikoNavigator {
     public static final int MAX_ROUTE_STOPS = 64;
     public static final int MAX_STRAIGHT_DISTANCE = 2048;
     public static final int MAX_TOTAL_ROUTE_DISTANCE = 8192;
+    private static final Pattern ROUTE_PARTICLES = Pattern.compile("\\s+(true|false)$");
 
     /**
      * 寻路途经站点（目标方块坐标与允许驻足球形半径）。
@@ -70,7 +72,11 @@ public final class KikoNavigator {
     /**
      * 路线参数解析结果。
      */
-    public record ParsedRoute(List<Stop> stops, String error) {}
+    public record ParsedRoute(List<Stop> stops, String error, boolean particles) {
+        public ParsedRoute(List<Stop> stops, String error) {
+            this(stops, error, false);
+        }
+    }
 
     /**
      * 实体底层移动控制驱动接口。
@@ -240,7 +246,15 @@ public final class KikoNavigator {
         if (raw == null || raw.isBlank()) {
             return new ParsedRoute(List.of(), "请提供至少 1 个节点坐标，格式如：10 64 0, 25 64 0, 25 64 18 @2");
         }
-        String[] parts = raw.strip().split("(?:,|;|->|→)+");
+        // route/path 的 greedyString 会一起读入末尾开关。先取出它，保留最后一个节点的 @range。
+        String route = raw.strip();
+        var suffix = ROUTE_PARTICLES.matcher(route);
+        boolean particles = false;
+        if (suffix.find()) {
+            particles = Boolean.parseBoolean(suffix.group(1));
+            route = route.substring(0, suffix.start());
+        }
+        String[] parts = route.split("(?:,|;|->|→)+");
         var stops = new ArrayList<Stop>();
         Vec3 base = source != null ? source.getPosition() : Vec3.ZERO;
         for (String part : parts) {
@@ -276,7 +290,7 @@ public final class KikoNavigator {
         if (stops.isEmpty()) {
             return new ParsedRoute(List.of(), "请提供至少 1 个节点坐标。");
         }
-        return new ParsedRoute(List.copyOf(stops), null);
+        return new ParsedRoute(List.copyOf(stops), null, particles);
     }
 
     private static Integer parseCoordToken(String token, int baseCoord) {
@@ -340,6 +354,10 @@ public final class KikoNavigator {
      * 管理员 `/kiko goto` 路线命令入口，附带聊天面板状态提示与结束回调。
      */
     public static int walkRouteCommand(CommandSourceStack source, List<Stop> stops, Runnable onComplete) {
+        return gotoRouteCommand(source, stops, Travel.WALK, onComplete);
+    }
+
+    public static int gotoRouteCommand(CommandSourceStack source, List<Stop> stops, Travel travel, Runnable onComplete) {
         Runnable done = onComplete == null ? () -> {} : onComplete;
         var server = source.getServer();
         var kiko = KikoPlayer.online(server);
@@ -366,7 +384,9 @@ public final class KikoNavigator {
         String routeDesc = multi ? "共 " + stops.size() + " 个节点，终点 " + coordText : coordText;
         KikoBlockInteract.cancel(kiko);
         KikoVillagers.cancel(kiko);
-        Object started = startWalk(kiko, stops, false);
+        KikoGoto.cancel("新的寻路任务取代了当前行程。");
+        cancelActive("interrupted", "新的寻路任务取代了当前行程。");
+        Object started = KikoGoto.start(source, kiko, stops, travel);
         if (started instanceof Map<?, ?> immediate) {
             Object err = immediate.get("error");
             if (err != null) {
@@ -380,7 +400,8 @@ public final class KikoNavigator {
             done.run();
             return 1;
         }
-        KikoMessages.send(source, KikoMessages.info(multi ? "开始按顺序前往 " : "开始前往 ")
+        String action = KikoElytra.travelAction(kiko);
+        KikoMessages.send(source, KikoMessages.info(multi ? "首段" + action + "，" : "开始" + action + "前往 ")
             .append(KikoMessages.styled(routeDesc, KikoMessages.SKY))
             .append(KikoMessages.styled(!multi && range > 0 ? "（半径 " + range + " 格内）  " : "  ", KikoMessages.MUTED))
             .append(KikoMessages.runBadge("停止寻路", "/kiko goto stop", KikoMessages.CORAL,
@@ -403,10 +424,12 @@ public final class KikoNavigator {
                             int ticks = map.get("ticks") instanceof Number n ? n.intValue() : 0;
                             int steps = map.get("steps") instanceof Number n ? n.intValue() : 0;
                             int evades = map.get("mob_evades") instanceof Number n ? n.intValue() : 0;
+                            int boosts = map.get("boosts") instanceof Number n ? n.intValue() : 0;
                             String meta = String.format(Locale.ROOT,
-                                "（%s用时 %.1f 秒，%d 步%s）",
+                                "（%s用时 %.1f 秒，%d 步%s%s）",
                                 multi ? "途经 " + stops.size() + " 个节点，" : "",
                                 ticks / 20.0, steps,
+                                map.containsKey("boosts") ? "，烟花助推 " + boosts + " 次" : "",
                                 evades > 0 ? "，避怪 " + evades + " 次" : "");
                             KikoMessages.send(targetSource, KikoMessages.success("已抵达 ")
                                 .append(KikoMessages.styled(coordText, KikoMessages.SKY))
@@ -435,7 +458,15 @@ public final class KikoNavigator {
         return active != null;
     }
 
+    public static boolean hasActiveCommand() {
+        return active != null || KikoGoto.active();
+    }
+
     public static int stopCommand(CommandSourceStack source) {
+        if (KikoGoto.cancel("已通过命令停止寻路。")) {
+            KikoMessages.send(source, KikoMessages.success("已停止麦泽的移动和后续烟花助推。"));
+            return 1;
+        }
         if (active == null) {
             KikoMessages.send(source, KikoMessages.info("麦泽当前没有正在进行的寻路。"));
             return 0;
@@ -607,6 +638,7 @@ public final class KikoNavigator {
             }
         }
         KikoNavigationWalk.drainPendingCaptures();
+        KikoGoto.tick(server);
     }
 
     static void drainCaptures(ArrayDeque<BooleanSupplier> queue, int maxSteps, long budgetNs) {
@@ -657,6 +689,7 @@ public final class KikoNavigator {
     }
 
     public static void close() {
+        KikoGoto.cancel("服务已停止。");
         cancelActive("interrupted", "服务已停止。");
         for (var wWalk : List.copyOf(WORKER_WALKS.values())) {
             wWalk.finish("interrupted", "服务已停止。");

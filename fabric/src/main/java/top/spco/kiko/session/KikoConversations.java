@@ -295,17 +295,17 @@ public final class KikoConversations {
         return null;
     }
 
-    public int adminGoto(CommandSourceStack source, BlockPos pos, int range) {
-        return KikoCommandRouter.adminGotoStops(entityLease, source, List.of(new KikoNavigator.Stop(pos, range)));
+    public int adminGoto(CommandSourceStack source, BlockPos pos, int range, KikoNavigator.Travel travel) {
+        return KikoCommandRouter.adminGotoStops(entityLease, source, List.of(new KikoNavigator.Stop(pos, range)), travel);
     }
 
-    public int adminGotoRoute(CommandSourceStack source, String rawWaypoints) {
+    public int adminGotoRoute(CommandSourceStack source, String rawWaypoints, KikoNavigator.Travel travel) {
         var parsed = KikoNavigator.parseCommandStops(source, rawWaypoints);
         if (parsed.error() != null) {
             KikoMessages.send(source, KikoMessages.error(parsed.error()));
             return 0;
         }
-        return KikoCommandRouter.adminGotoStops(entityLease, source, parsed.stops());
+        return KikoCommandRouter.adminGotoStops(entityLease, source, parsed.stops(), travel.withParticles(parsed.particles()));
     }
 
     public int adminGotoStop(CommandSourceStack source) {

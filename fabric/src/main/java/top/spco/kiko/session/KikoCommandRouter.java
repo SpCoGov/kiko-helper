@@ -232,7 +232,8 @@ final class KikoCommandRouter {
     /**
      * 通过实体控制权租约立即执行或排队执行管理员 {@code /kiko goto} 路线。
      */
-    static int adminGotoStops(KikoEntityLease entityLease, CommandSourceStack source, List<KikoNavigator.Stop> stops) {
+    static int adminGotoStops(KikoEntityLease entityLease, CommandSourceStack source, List<KikoNavigator.Stop> stops,
+                              KikoNavigator.Travel travel) {
         var server = source.getServer();
         var kiko = KikoPlayer.online(server);
         if (kiko == null || kiko.isDeadOrDying()) {
@@ -253,7 +254,7 @@ final class KikoCommandRouter {
                     : server.getPlayerList().getPlayer(requesterId) instanceof ServerPlayer online
                         ? online.createCommandSourceStack() : source;
                 try {
-                    immediateResult[0] = KikoNavigator.walkRouteCommand(liveSource, stops, () -> entityLease.release(token));
+                    immediateResult[0] = KikoNavigator.gotoRouteCommand(liveSource, stops, travel, () -> entityLease.release(token));
                 } catch (RuntimeException err) {
                     entityLease.release(token);
                     throw err;
@@ -276,7 +277,7 @@ final class KikoCommandRouter {
             KikoMessages.send(source, KikoMessages.success("已取消排队中的麦泽寻路。"));
             return 1;
         }
-        if (!KikoNavigator.hasActiveWalk() && entityLease.releaseActiveAdminGoto()) {
+        if (!KikoNavigator.hasActiveCommand() && entityLease.releaseActiveAdminGoto()) {
             KikoMessages.send(source, KikoMessages.success("已取消排队中的麦泽寻路。"));
             return 1;
         }

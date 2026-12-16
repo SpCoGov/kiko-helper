@@ -15,6 +15,7 @@ import top.spco.kiko.world.KikoCrafting;
 import top.spco.kiko.world.KikoEntities;
 import top.spco.kiko.world.KikoItemDrop;
 import top.spco.kiko.world.KikoNavigator;
+import top.spco.kiko.world.KikoNavigator.Travel;
 import top.spco.kiko.world.KikoRecipes;
 import top.spco.kiko.world.KikoSeedSearch;
 import top.spco.kiko.world.KikoSpecialSlots;
@@ -26,9 +27,13 @@ import ch.endte.syncmatica.Syncmatica;
 import ch.endte.syncmatica.extended_core.PlayerIdentifier;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.LongArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.brigadier.builder.RequiredArgumentBuilder;
+import com.mojang.brigadier.context.CommandContext;
 import net.fabricmc.api.DedicatedServerModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
@@ -50,6 +55,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.Permissions;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.ToIntBiFunction;
 
 /**
  * 麦泽 Fabric 专服入口类。
@@ -120,24 +126,11 @@ public final class KikoFabric implements DedicatedServerModInitializer {
                     .executes(context -> service.setSpawn(context.getSource(), context.getSource().getPosition()))
                     .then(Commands.argument("pos", Vec3Argument.vec3(false)).executes(context ->
                         service.setSpawn(context.getSource(), Vec3Argument.getVec3(context, "pos")))))
-                .then(Commands.literal("goto")
+                .then(gotoTargets("goto", Travel.AUTO)
                     .requires(source -> source.permissions().hasPermission(Permissions.COMMANDS_ADMIN))
-                    .then(Commands.literal("stop")
-                        .executes(context -> runGotoStop(context.getSource())))
-                    .then(Commands.literal("route")
-                        .then(Commands.argument("waypoints", StringArgumentType.greedyString())
-                            .executes(context -> runGotoRoute(context.getSource(),
-                                StringArgumentType.getString(context, "waypoints")))))
-                    .then(Commands.literal("path")
-                        .then(Commands.argument("waypoints", StringArgumentType.greedyString())
-                            .executes(context -> runGotoRoute(context.getSource(),
-                                StringArgumentType.getString(context, "waypoints")))))
-                    .then(Commands.argument("pos", BlockPosArgument.blockPos())
-                        .executes(context -> runGoto(context.getSource(), BlockPosArgument.getBlockPos(context, "pos"), 0))
-                        .then(Commands.argument("range", IntegerArgumentType.integer(0, KikoNavigator.MAX_RANGE))
-                            .executes(context -> runGoto(context.getSource(),
-                                BlockPosArgument.getBlockPos(context, "pos"),
-                                IntegerArgumentType.getInteger(context, "range"))))))
+                    .then(Commands.literal("stop").executes(context -> runGotoStop(context.getSource())))
+                    .then(gotoTargets("walk", Travel.WALK))
+                    .then(gotoTargets("fly", Travel.FLY)))
                 .then(Commands.literal("progress").executes(context -> runAction(context.getSource(), Action.PROGRESS)))
                 .then(Commands.literal("queue")
                     .executes(context -> runAction(context.getSource(), Action.QUEUE, "", 0))
@@ -260,20 +253,47 @@ public final class KikoFabric implements DedicatedServerModInitializer {
         return chats.accept(source, action, argument, number);
     }
 
-    private int runGoto(CommandSourceStack source, BlockPos pos, int range) {
-        if (!service.enabled()) {
-            KikoMessages.send(source, KikoMessages.error("麦泽服务已停用。管理员可用 /kiko start 启用。"));
-            return 0;
+    private LiteralArgumentBuilder<CommandSourceStack> gotoTargets(String name, Travel travel) {
+        var pos = gotoEndpoint(Commands.argument("pos", BlockPosArgument.blockPos()),
+            (ctx, show) -> runGoto(ctx.getSource(), BlockPosArgument.getBlockPos(ctx, "pos"), 0, travel.withParticles(show)));
+        var range = gotoEndpoint(Commands.argument("range", IntegerArgumentType.integer(0, KikoNavigator.MAX_RANGE)),
+            (ctx, show) -> runGoto(ctx.getSource(), BlockPosArgument.getBlockPos(ctx, "pos"),
+                IntegerArgumentType.getInteger(ctx, "range"), travel.withParticles(show)));
+        if (travel.mode() == Travel.Mode.FLY) {
+            range.then(gotoEndpoint(Commands.argument("max_rockets", IntegerArgumentType.integer(0)),
+                (ctx, show) -> runGoto(ctx.getSource(), BlockPosArgument.getBlockPos(ctx, "pos"),
+                    IntegerArgumentType.getInteger(ctx, "range"), Travel.fly(IntegerArgumentType.getInteger(ctx, "max_rockets")).withParticles(show))));
         }
-        return chats.adminGoto(source, pos, range);
+        var targets = Commands.literal(name).then(pos.then(range));
+        for (String route : new String[]{"route", "path"}) {
+            targets.then(Commands.literal(route).then(Commands.argument("waypoints", StringArgumentType.greedyString())
+                .executes(ctx -> runGotoRoute(ctx.getSource(), StringArgumentType.getString(ctx, "waypoints"), travel))));
+        }
+        return targets;
     }
 
-    private int runGotoRoute(CommandSourceStack source, String waypoints) {
+    // 每个原本可执行的节点都能直接追加开关，无需先填半径或烟花预算。
+    private static <T> RequiredArgumentBuilder<CommandSourceStack, T> gotoEndpoint(
+        RequiredArgumentBuilder<CommandSourceStack, T> node, ToIntBiFunction<CommandContext<CommandSourceStack>, Boolean> run) {
+        return node.executes(ctx -> run.applyAsInt(ctx, false))
+            .then(Commands.argument("particles", BoolArgumentType.bool())
+                .executes(ctx -> run.applyAsInt(ctx, BoolArgumentType.getBool(ctx, "particles"))));
+    }
+
+    private int runGoto(CommandSourceStack source, BlockPos pos, int range, Travel travel) {
         if (!service.enabled()) {
             KikoMessages.send(source, KikoMessages.error("麦泽服务已停用。管理员可用 /kiko start 启用。"));
             return 0;
         }
-        return chats.adminGotoRoute(source, waypoints);
+        return chats.adminGoto(source, pos, range, travel);
+    }
+
+    private int runGotoRoute(CommandSourceStack source, String waypoints, Travel travel) {
+        if (!service.enabled()) {
+            KikoMessages.send(source, KikoMessages.error("麦泽服务已停用。管理员可用 /kiko start 启用。"));
+            return 0;
+        }
+        return chats.adminGotoRoute(source, waypoints, travel);
     }
 
     private int runGotoStop(CommandSourceStack source) {
