@@ -28,6 +28,7 @@
     get_player_info: "查询玩家状态与位置",
     get_player_inventory: "读取玩家背包",
     get_kiko_inventory: "读取麦泽自身背包",
+    manage_special_slot: "管理装备栏与副手",
     get_world_info: "查询世界时间与天气",
     read_blocks: "扫描世界方块区域",
     read_block_data: "批量读取方块状态与数据",
@@ -242,6 +243,13 @@
       case "container_shulker_transfer":
         summary = `${obj.direction || ""} (${Array.isArray(obj.items) ? obj.items.length : 0} 项, slot ${obj.shulker_slot ?? ""})`;
         break;
+      case "manage_special_slot": {
+        const slot = { head: "头部", chest: "胸部", legs: "腿部", feet: "脚部", offhand: "副手" }[obj.slot] || obj.slot;
+        const bag = obj.inventory_slot === -1 ? "背包" : `背包格 ${obj.inventory_slot}`;
+        summary = obj.action === "swap_hands" ? "交换主副手"
+          : obj.action === "put" ? `${bag} → ${slot}` : `${slot} → ${bag}`;
+        break;
+      }
       case "drop_items":
         summary = `${Array.isArray(obj.items) ? obj.items.length : 0} 项物品 · aim=${obj.aim_mode || ""}`;
         break;

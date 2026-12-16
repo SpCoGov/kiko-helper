@@ -23,6 +23,7 @@ import top.spco.kiko.world.KikoLogisticsChecks;
 import top.spco.kiko.world.KikoNavigatorChecks;
 import top.spco.kiko.world.KikoRecipesChecks;
 import top.spco.kiko.world.KikoSeedSearchChecks;
+import top.spco.kiko.world.KikoSpecialSlotsChecks;
 import top.spco.kiko.world.KikoVillagersChecks;
 import top.spco.kiko.world.KikoWarehousesChecks;
 import top.spco.kiko.world.KikoWorldScanChecks;
@@ -88,6 +89,7 @@ public final class KikoChecks {
         suites.add(new Suite("KikoNavigatorChecks", () -> KikoNavigatorChecks.check(memory)));
         suites.add(new Suite("KikoWarehousesChecks", () -> KikoWarehousesChecks.check(dir)));
         suites.add(new Suite("KikoLogisticsChecks", () -> KikoLogisticsChecks.check()));
+        suites.add(new Suite("KikoSpecialSlotsChecks", () -> KikoSpecialSlotsChecks.check(memory)));
         suites.add(new Suite("KikoDropAndInteractChecks", () -> KikoDropAndInteractChecks.check(memory, AI)));
         suites.add(new Suite("KikoEntitiesChecks", () -> KikoEntitiesChecks.check(memory, AI)));
         suites.add(new Suite("KikoBlockDataChecks", () -> KikoBlockDataChecks.check(memory, AI)));

@@ -5,6 +5,7 @@ import top.spco.kiko.world.KikoContainerOps;
 import top.spco.kiko.world.KikoCrafting;
 import top.spco.kiko.world.KikoItemDrop;
 import top.spco.kiko.world.KikoNavigator;
+import top.spco.kiko.world.KikoSpecialSlots;
 import top.spco.kiko.world.KikoVillagers;
 import top.spco.kiko.world.KikoWorld;
 import com.google.gson.JsonObject;
@@ -188,6 +189,18 @@ final class KikoLogisticsToolDefs {
             containerShulkerFields, args -> live.run("container_shulker_transfer", args));
 
         if (role != KikoTools.Role.EXTERNAL_PRIMARY && !externalRestricted) {
+            registry.register("manage_special_slot", "管理装备栏与副手",
+                "操作当前执行体自己的四个装备栏和副手。先用 get_kiko_inventory 核对 0 基 slot。"
+                    + "put 从指定背包格放入或换装（护甲取一件，副手取整叠），旧物放回背包。take 取回背包。"
+                    + "装备必须符合原版槽位规则，不能取下时也不能替换。空间不足会拒绝，物品不会掉落。"
+                    + "swap_hands 像按 F 一样交换当前主手与副手，可有一手为空。返回操作前后的特殊槽位和操作后的主手。",
+                Map.of("action", schema(Map.of("type", "string", "enum", List.of("put", "take", "swap_hands"))),
+                    "slot", schema(Map.of("type", "string", "enum", KikoSpecialSlots.SLOTS,
+                        "description", "head 头部、chest 胸部、legs 腿部、feet 脚部、offhand 副手。swap_hands 只能选 offhand。")),
+                    "inventory_slot", schema(Map.of("type", "integer", "minimum", -1, "maximum", 35,
+                        "description", "put 必填来源格 0–35（含快捷栏 0–8）。take 填目标格 0–35 或 -1 自动收纳。swap_hands 填 -1。"))),
+                args -> live.run("manage_special_slot", args));
+
             var dropFields = new LinkedHashMap<String, JsonObject>();
             dropFields.put("items", schema(Map.of("type", "array", "maxItems", KikoItemDrop.MAX_BATCH_ITEMS,
                 "items", slotItemSchema,

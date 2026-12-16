@@ -16,6 +16,7 @@ public final class KikoEntityLease {
     private static final Set<String> BODY_TOOLS = Set.of(
         "kiko_walk_to",
         "interact_blocks",
+        "manage_special_slot",
         "take_from_container",
         "batch_take_from_container",
         "put_into_container",

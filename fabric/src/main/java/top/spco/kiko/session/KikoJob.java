@@ -380,6 +380,24 @@ public final class KikoJob<C> {
                     if (!singletons.containsKey(key)) orderedKeys.add(key);
                     singletons.put(key, (actorPrefix.isEmpty() ? "麦泽" : actorPrefix) + "步行至 " + pos);
                 }
+                case "manage_special_slot" -> {
+                    if (out == null || !(out.get("before") instanceof JsonObject before)
+                        || !(out.get("after") instanceof JsonObject after)) continue;
+                    String slot = switch (stringField(out, "slot")) {
+                        case "head" -> "头部";
+                        case "chest" -> "胸部";
+                        case "legs" -> "腿部";
+                        case "feet" -> "脚部";
+                        default -> "副手";
+                    };
+                    String summary = switch (stringField(out, "action")) {
+                        case "put" -> "将 " + stringField(after, "item") + " ×" + longField(after, "count") + " 放入" + slot + "栏";
+                        case "take" -> "从" + slot + "栏取回 " + stringField(before, "item") + " ×" + longField(before, "count");
+                        case "swap_hands" -> "交换主副手，副手现为" + (longField(after, "count") == 0 ? "空" : stringField(after, "item"));
+                        default -> "";
+                    };
+                    if (!summary.isEmpty()) addEvent(orderedKeys, rawEvents, actorPrefix + summary);
+                }
                 case "interact_blocks" -> {
                     if (out == null) continue;
                     long processed = longField(out, "processed");

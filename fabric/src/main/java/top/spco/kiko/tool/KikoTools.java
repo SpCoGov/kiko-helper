@@ -36,6 +36,7 @@ public final class KikoTools implements AutoCloseable {
         LOGISTICS_ACTION("logistics_action", "现场移动、方块交互、存取、合成切石与工作分身", List.of(
             new Hint("kiko_walk_to", "寻路移动"),
             new Hint("interact_blocks", "与世界方块交互"),
+            new Hint("manage_special_slot", "穿脱装备、存取副手与交换主副手"),
             new Hint("find_crafting_tables", "查可用工作台"),
             new Hint("find_stonecutters", "查可用切石机"),
             new Hint("craft_items", "合成或切石制作物品"),

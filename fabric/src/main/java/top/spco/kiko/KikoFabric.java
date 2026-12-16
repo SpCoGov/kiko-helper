@@ -14,6 +14,7 @@ import top.spco.kiko.world.KikoItemDrop;
 import top.spco.kiko.world.KikoNavigator;
 import top.spco.kiko.world.KikoRecipes;
 import top.spco.kiko.world.KikoSeedSearch;
+import top.spco.kiko.world.KikoSpecialSlots;
 import top.spco.kiko.world.WorldReadQueue;
 import top.spco.kiko.world.KikoVillagers;
 import top.spco.kiko.world.KikoWarehouseVisualizer;
@@ -340,6 +341,7 @@ public final class KikoFabric implements DedicatedServerModInitializer {
             case "take_from_container" -> KikoWorld.takeFromContainer(source, actor, args);
             case "batch_take_from_container" -> KikoContainerOps.batchTakeFromContainer(source, actor, args);
             case "put_into_container" -> KikoContainerOps.putIntoContainer(source, actor, args);
+            case "manage_special_slot" -> KikoSpecialSlots.manage(source, actor, args);
             case "shulker_box_transfer" -> KikoWorld.shulkerBoxTransfer(source, actor, args);
             case "container_shulker_transfer" -> KikoContainerOps.containerShulkerTransfer(source, actor, args);
             case "handover_to_kiko" -> KikoContainerOps.handoverToKiko(source, actor, args);
