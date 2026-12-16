@@ -56,6 +56,30 @@ tasks.register('javaChecks') {
     dependsOn 'test'
 }
 
+// 存储实现大多是包内类型。单独生成维护文档，包含私有方法，避免改变普通构建的工作量。
+tasks.register('agentJavadoc', Javadoc) {
+    group = 'documentation'
+    description = 'Generate and validate task and memory storage Javadoc'
+    def components = [
+        'AgentStore', 'AgentDatabase', 'AgentSchema', 'AgentQueries', 'AgentMemories',
+        'AgentReservations', 'AgentContinuations', 'AgentQueue', 'AgentFlow', 'AgentProgress',
+        'AgentTaskEditor', 'AgentTaskState', 'AgentTaskTransitions', 'AgentPlans', 'AgentPlanDiff'
+    ]
+    source = sourceSets.main.allJava.matching {
+        include components.collect { "top/spco/kiko/session/${it}.java" }
+    }
+    classpath = sourceSets.main.output + sourceSets.main.compileClasspath
+    destinationDir = layout.buildDirectory.dir('docs/agent').get().asFile
+    title = "Kiko ${project.version} 任务与记忆"
+    options.memberLevel = JavadocMemberLevel.PRIVATE
+    options.encoding = 'UTF-8'
+    options.docEncoding = 'UTF-8'
+    options.charSet = 'UTF-8'
+    options.addBooleanOption('Xdoclint:all', true)
+    options.addBooleanOption('Werror', true)
+    options.noTimestamp = true
+}
+
 // 浏览器测试使用独立临时存档，不要求普通构建环境安装 Node 和浏览器。
 tasks.register('webChecks') {
     group = 'verification'

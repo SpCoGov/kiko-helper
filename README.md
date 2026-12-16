@@ -34,7 +34,17 @@ Windows PowerShell：
 .\fabric\gradlew.bat -p fabric build
 ```
 
-构建过程会自动执行 `:javaChecks` 自检测试。构建完成后，将 `fabric/build/libs/kiko-helper-0.1.24.jar` 放入服务端 `mods/` 目录即可。
+构建会自动执行标准 JUnit 测试。原有 `javaChecks` 命令仍可用。分组结果见 `fabric/build/reports/tests/test/index.html`。构建完成后，将 `fabric/build/libs/kiko-helper-0.1.24.jar` 放入服务端 `mods/`，同一台服务端只保留一个版本的 Kiko。
+
+| 测试范围 | 在仓库根目录执行 |
+|---|---|
+| 运行 Java 用例 | `./fabric/gradlew -p fabric test` |
+| 生成任务与记忆模块的 Javadoc 并检查注释和链接 | `./fabric/gradlew -p fabric agentJavadoc` |
+| 检查桌面和移动布局、跨页编辑、回答、记忆与聊天滚动 | `./fabric/gradlew -p fabric webChecks` |
+| 在新建的 Fabric 测试世界中验证真实容器预留和对话切换 | `./fabric/gradlew -p fabric agentGameTest` |
+| 构建并运行全部检查，包含 Javadoc 校验 | `./fabric/gradlew -p fabric build agentJavadoc -PwebChecks -PgameTests --rerun-tasks` |
+
+浏览器检查需要 Node.js、可通过 `require("playwright")` 加载的 Playwright，以及 Edge、Chrome 或 Chromium。游戏检查加载打包后的模组，使用本机模拟模型。每次在 `fabric/build/gametest/server-*/` 下新建独立世界，报告位于该目录的 `reports/agent.xml`。
 
 **服务端前置依赖**：
 - Fabric Loader `>= 0.19.5`、Fabric API `0.165.2+26.3`
