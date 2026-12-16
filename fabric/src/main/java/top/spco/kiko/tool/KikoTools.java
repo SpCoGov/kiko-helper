@@ -221,10 +221,10 @@ public final class KikoTools implements AutoCloseable {
 
     private void registerAura(LiveTool live) {
         var duration = schema(Map.of("type", "integer", "minimum", 0, "maximum", Integer.MAX_VALUE,
-            "description", "正整数为持续秒数，到期自动关闭。0 明确表示持续开启，直至主动关闭或服务停止。"));
+            "description", "正整数为持续游戏秒数（1 秒 = 20 tick），到期自动关闭。0 明确表示持续开启，直至主动关闭或服务停止。"));
         register("get_aura_status", "查看杀戮光环",
             "查看本体共享的杀戮光环。unset 尚未决定，off 已关闭，continuous 持续开启，timed 限时开启。"
-                + "返回当前规则、已记录的攻击者数量、剩余秒数和 can_modify。修改前本轮必须先查询，其他对话占用时不可覆盖。",
+                + "返回当前规则、已记录的攻击者数量、剩余游戏刻、向上取整的游戏秒数和 can_modify。修改前本轮必须先查询，其他对话占用时不可覆盖。",
             Map.of(), args -> live.run("get_aura_status", args));
         register("set_aura_preset", "选择杀戮光环预设",
             "先查 get_aura_status。defense 主动防御周围怪物，排除已命名、乘客和未激怒的中立生物。"

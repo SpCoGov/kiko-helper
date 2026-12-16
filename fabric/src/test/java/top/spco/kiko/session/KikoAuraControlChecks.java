@@ -10,7 +10,6 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static top.spco.kiko.KikoChecks.AI;
@@ -32,8 +31,8 @@ public final class KikoAuraControlChecks {
     }
 
     public static void check(Path memory) throws Exception {
-        var time = new AtomicLong();
-        var aura = new KikoAuraControl(time::get);
+        var ticks = new AtomicLong();
+        var aura = new KikoAuraControl(ticks::get);
         var first = job(41);
         var other = job(42);
         var follow = job(41);
@@ -77,9 +76,12 @@ public final class KikoAuraControlChecks {
             assert !(boolean) aura.call(other, "get_aura_status", empty).get("can_modify");
             assert aura.call(other, "stop_aura", empty).get("code").equals("busy");
             assert (boolean) aura.call(follow, "get_aura_status", empty).get("can_modify");
-            time.set(TimeUnit.SECONDS.toNanos(29) + 1);
+            assert on.get("remaining_ticks").getAsLong() == 600;
+            ticks.set(599);
+            assert aura.call(follow, "get_aura_status", empty).get("remaining_ticks").equals(1L);
+            assert aura.describe().contains("0.05 游戏秒");
             assert aura.call(follow, "get_aura_status", empty).get("remaining_seconds").equals(1L);
-            time.set(TimeUnit.SECONDS.toNanos(30));
+            ticks.incrementAndGet();
             assert aura.current() == null;
             assert aura.call(follow, "stop_aura", empty).get("code").equals("stale");
             assert result(tools.call("get_aura_status", "{}")).get("status").getAsString().equals("off");
@@ -87,7 +89,7 @@ public final class KikoAuraControlChecks {
             assert result(events.call("set_aura", SET.replace("30", "0"))).get("status").getAsString().equals("continuous");
             assert aura.call(other, "stop_aura", empty).get("code").equals("busy");
             aura.finish(first, true);
-            time.addAndGet(TimeUnit.DAYS.toNanos(5));
+            ticks.addAndGet(5L * 86400 * 20);
             assert aura.current() != null && aura.call(other, "stop_aura", empty).get("code").equals("stale");
             assert (boolean) aura.call(other, "get_aura_status", empty).get("can_modify");
             assert aura.call(other, "stop_aura", empty).get("status").equals("off");
@@ -112,7 +114,7 @@ public final class KikoAuraControlChecks {
             assert aura.call(other, "stop_aura", empty).get("code").equals("busy");
             aura.override(AuraRules.DEFENSE);
             aura.finish(first, false);
-            time.addAndGet(TimeUnit.SECONDS.toNanos(16));
+            ticks.addAndGet(320);
             assert aura.current().equals(AuraRules.DEFENSE) && aura.describe().contains("主动防御");
             assert result(tools.call("set_aura_preset", PRESET)).get("code").getAsString().equals("stale");
             aura.stop();
@@ -121,7 +123,7 @@ public final class KikoAuraControlChecks {
             var defense = result(tools.call("set_aura_preset", PRESET.replace("retaliate", "defense")));
             assert defense.get("tracked_attackers").getAsInt() == 0 && defense.get("remaining_seconds").getAsInt() == 15;
             aura.finish(first, true);
-            time.addAndGet(TimeUnit.SECONDS.toNanos(15));
+            ticks.addAndGet(300);
             assert aura.current() == null;
             aura.damagedBy(attacker);
             aura.reset();

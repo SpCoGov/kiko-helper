@@ -86,7 +86,7 @@ public final class KikoConversations {
     private final KikoWorldEvents events = new KikoWorldEvents();
     // 仅主线程读取世界，任务线程和面板共享最近一个游戏刻的快照。
     private volatile long gameTick;
-    private final KikoAuraControl aura = new KikoAuraControl(System::nanoTime);
+    private final KikoAuraControl aura = new KikoAuraControl(this::gameTick);
     private volatile AgentRuntime agent;
 
     public void openAgent(MinecraftServer server) {

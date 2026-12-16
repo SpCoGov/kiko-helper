@@ -10,12 +10,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
 /** 仅服务端主线程读写。光环独立于背包、移动租约，模型推理或计时期间都不阻塞其他任务。 */
 final class KikoAuraControl {
-    private final LongSupplier clock;
+    /** 主世界累计游戏刻。空服暂停或冻结时限时控制权随倒计时一起保留。 */
+    private final LongSupplier gameClock;
     // 在受伤后才切入反击也能找回目标。只存 UUID，离开范围或卸载区块不清除。
     private final Set<UUID> attackers = new HashSet<>();
     private long revision;
@@ -23,14 +23,14 @@ final class KikoAuraControl {
     private AuraRules rules;
     private KikoJob<?> writer;
     private long timedChat;
-    private long deadline;
+    private long deadlineTick;
 
-    KikoAuraControl(LongSupplier clock) {
-        this.clock = clock;
+    KikoAuraControl(LongSupplier gameClock) {
+        this.gameClock = gameClock;
     }
 
     AuraRules current() {
-        expire(clock.getAsLong());
+        expire(gameClock.getAsLong());
         return rules;
     }
 
@@ -48,7 +48,7 @@ final class KikoAuraControl {
     }
 
     private void expire(long now) {
-        if (timedChat != 0 && now - deadline >= 0) stop();
+        if (timedChat != 0 && now >= deadlineTick) stop();
     }
 
     void reset() {
@@ -67,7 +67,7 @@ final class KikoAuraControl {
         decided = true;
         rules = next;
         timedChat = 0;
-        deadline = 0;
+        deadlineTick = 0;
         writer = null;
     }
 
@@ -82,7 +82,7 @@ final class KikoAuraControl {
     }
 
     Map<String, Object> call(KikoJob<?> job, String tool, JsonObject args) {
-        long now = clock.getAsLong();
+        long now = gameClock.getAsLong();
         expire(now);
         if (job.cancelled || job.chatId <= 0) return Map.of("error", "当前任务已取消或尚未登记对话。");
         if ("get_aura_status".equals(tool)) {
@@ -107,7 +107,7 @@ final class KikoAuraControl {
             }
             decided = true;
             timedChat = seconds == 0 ? 0 : job.chatId;
-            deadline = now + TimeUnit.SECONDS.toNanos(seconds);
+            deadlineTick = GameTicks.target(now, seconds);
             revision++;
         } else if ("stop_aura".equals(tool)) {
             stop();
@@ -124,7 +124,7 @@ final class KikoAuraControl {
     }
 
     private long remaining(long now) {
-        return timedChat == 0 ? 0 : Math.ceilDiv(deadline - now, TimeUnit.SECONDS.toNanos(1));
+        return timedChat == 0 ? 0 : Math.ceilDiv(deadlineTick - now, GameTicks.PER_SECOND);
     }
 
     private Map<String, Object> status(KikoJob<?> job, long now) {
@@ -133,14 +133,17 @@ final class KikoAuraControl {
         result.put("revision", revision);
         result.put("can_modify", !locked(job));
         result.put("tracked_attackers", attackers.size());
-        if (timedChat != 0) result.put("remaining_seconds", remaining(now));
+        if (timedChat != 0) {
+            result.put("remaining_ticks", deadlineTick - now);
+            result.put("remaining_seconds", remaining(now));
+        }
         if (rules != null) result.put("rules", rules);
         result.put("summary", describe(now));
         return result;
     }
 
     String describe() {
-        long now = clock.getAsLong();
+        long now = gameClock.getAsLong();
         expire(now);
         return describe(now);
     }
@@ -148,7 +151,7 @@ final class KikoAuraControl {
     private String describe(long now) {
         if (!decided) return "杀戮光环尚未设置。";
         if (rules == null) return "杀戮光环已关闭。";
-        var mode = "杀戮光环" + (timedChat == 0 ? "持续开启" : "剩余 " + remaining(now) + " 秒");
+        var mode = "杀戮光环" + (timedChat == 0 ? "持续开启" : " · " + GameTicks.remaining(deadlineTick, now));
         if (rules.equals(AuraRules.DEFENSE)) return mode + " · 主动防御 · 怪物，排除已命名、乘客和未激怒的中立生物 · 自动换剑并切回";
         if (rules.equals(AuraRules.RETALIATE)) return mode + " · 主动反击 · 已记录 " + attackers.size() + " 个伤害来源 · 自动换剑并切回";
         return mode + " · 分类 " + rules.categories() + " · 类型 " + rules.types() + " · 排除 " + rules.exclude()

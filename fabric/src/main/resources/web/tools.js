@@ -269,10 +269,10 @@
         break;
       case "set_aura_preset":
         summary = [({defense: "主动防御", retaliate: "主动反击"})[obj.preset] || obj.preset,
-          obj.duration_seconds ? `限时 ${obj.duration_seconds} 秒` : "持续开启"].join(" · ");
+          obj.duration_seconds ? `限时 ${obj.duration_seconds} 游戏秒` : "持续开启"].join(" · ");
         break;
       case "set_aura":
-        summary = [obj.duration_seconds ? `限时 ${obj.duration_seconds} 秒` : "持续开启",
+        summary = [obj.duration_seconds ? `限时 ${obj.duration_seconds} 游戏秒` : "持续开启",
           ...(obj.categories || []), ...(obj.types || [])].join(" · ");
         break;
       case "kiko_fly_to":
