@@ -11,7 +11,7 @@ import java.util.regex.Pattern;
 /**
  * 管理一个世界的任务、会话续接和长期记忆。游戏命令、Web 面板和后台执行器共用这个实例。
  * <p>同一存档的操作在实例锁内串行执行。涉及多张表的修改由同一事务提交，模型请求、游戏刻和玩家输入在锁外等待。
- * <p>外部调用使用 {@link #call}。
+ * <p>外部调用使用 {@link #call}。后台先通过 {@link #claim} 领取步骤，写回时必须仍持有有效的 {@link Run}。任务表的写入集中在 {@link AgentTaskTransitions}。
  */
 public final class AgentStore implements AutoCloseable {
     /** Kiko 自主事件、机器人自身记忆和未指定委托人的 Web 新任务所用的身份。 */
@@ -126,8 +126,12 @@ public final class AgentStore implements AutoCloseable {
 
     /** 当前存档中由 {@link AgentStore} 串行访问的数据库。 */
     private final AgentDatabase db;
+    /** 管理容器中物资预留与扣减的组件。 */
+    private final AgentReservations reservations;
     /** 与任务共用事务的长期记忆组件。 */
     private final AgentMemories memories;
+    /** 统一更新任务版本、执行权和状态的写入组件。 */
+    private final AgentTaskTransitions states;
     /** 生成任务和问题快照的查询组件。 */
     private final AgentQueries queries;
 
@@ -152,10 +156,13 @@ public final class AgentStore implements AutoCloseable {
     AgentStore(Path path, LongSupplier clock) throws SQLException {
         db = new AgentDatabase(path, clock);
         try {
+            reservations = new AgentReservations(db);
             memories = new AgentMemories(db);
+            states = new AgentTaskTransitions(db, reservations);
             queries = new AgentQueries(db);
             db.transaction(() -> {
                 AgentSchema.migrate(db);
+                states.recover(true);
                 return null;
             });
         } catch (SQLException | RuntimeException | Error ex) {
@@ -222,6 +229,178 @@ public final class AgentStore implements AutoCloseable {
      */
     public synchronized String recall(Actor actor, String prompt) throws SQLException {
         return memories.recall(actor, prompt);
+    }
+
+    /**
+     * 核对版本、令牌、租期和整条祖先链，不延长租期。
+     *
+     * @param r 当前步骤的执行凭据
+     * @return 凭据仍可用于该步骤时为真
+     * @throws SQLException 核验执行权失败
+     */
+    synchronized boolean valid(Run r) throws SQLException {
+        return states.valid(r.task, r.version, r.token);
+    }
+
+    /**
+     * 仅在执行权仍有效时延长租期，不改变任务版本。
+     *
+     * @param r 当前步骤的执行凭据
+     * @return 续租成功时为真，失败时执行者应停止本步骤
+     * @throws SQLException 更新租约失败
+     */
+    synchronized boolean renew(Run r) throws SQLException {
+        return states.renew(r.task, r.version, r.token);
+    }
+
+    /**
+     * 要求执行权仍然有效。需要把检查和多项写入一起提交时使用 {@link #withRun}。
+     *
+     * @param r 当前步骤的执行凭据
+     * @throws AgentStore.Conflict 任务已被修改、租约过期或上级计划已暂停
+     * @throws SQLException 查询执行权失败
+     */
+    synchronized void check(Run r) throws SQLException {
+        if (!valid(r)) throw new Conflict("执行权已失效，停止当前步骤。");
+    }
+
+    /**
+     * 执行会改变游戏世界的工具前先登记操作意图。直到 {@link #receipt} 写入结果之前，中断恢复会要求核实该操作。
+     *
+     * @param r 当前步骤的执行凭据
+     * @param tool 工具名
+     * @param args 工具参数文本，写入前会截短或省略敏感内容
+     * @return 待回填的执行记录编号
+     * @throws AgentStore.Conflict 执行权已失效
+     * @throws SQLException 登记操作意图失败
+     */
+    synchronized long intent(Run r, String tool, String args) throws SQLException {
+        check(r);
+        return db.log(r.task(), SELF, tool, excerpt(args), null);
+    }
+
+    /**
+     * 回填操作结果。即使原步骤已失去执行权，迟到的回执仍可关闭原记录，已完成的记录不会被覆盖。
+     *
+     * @param entry {@link #intent} 返回的执行记录编号
+     * @param result 工具实际返回的结果
+     * @throws SQLException 更新回执失败
+     */
+    synchronized void receipt(long entry, String result) throws SQLException {
+        db.receipt(entry, excerpt(result));
+    }
+
+    /**
+     * 将只读工具调用及结果作为一条已完成的记录保存。
+     *
+     * @param r 当前步骤的执行凭据
+     * @param tool 工具名
+     * @param args 工具参数文本
+     * @param result 实测或查询结果
+     * @throws AgentStore.Conflict 执行权已失效
+     * @throws SQLException 保存观察结果失败
+     */
+    synchronized void observation(Run r, String tool, String args, String result) throws SQLException {
+        check(r);
+        db.log(r.task(), SELF, tool, excerpt(args), excerpt(result));
+    }
+
+    /**
+     * 将执行权检查和后续写入放入同一事务，避免在检查通过后提交过期步骤。
+     *
+     * @param <T> 操作的返回类型
+     * @param run 当前步骤的执行凭据
+     * @param work 在当前连接上执行的操作
+     * @return 事务成功提交后的操作结果
+     * @throws AgentStore.Conflict 执行权已失效
+     * @throws SQLException 执行操作或提交事务失败
+     */
+    private <T> T withRun(Run run, AgentDatabase.Work<T> work) throws SQLException {
+        return db.transaction(() -> {
+            check(run);
+            return work.run();
+        });
+    }
+
+    /**
+     * 检查是否有尚未到期的物资预留。
+     *
+     * @return 至少存在一项有效预留时为真
+     * @throws SQLException 查询预留失败
+     */
+    synchronized boolean hasReservations() throws SQLException {
+        return reservations.any();
+    }
+
+    /**
+     * 检查其他任务是否占用指定容器中的任意物品。
+     *
+     * @param task 任务编号
+     * @param resource 容器或库存的资源标识
+     * @return 存在其他任务的未过期预留时为真
+     * @throws SQLException 查询资源占用失败
+     */
+    synchronized boolean reservedByOther(long task, String resource) throws SQLException {
+        return reservations.heldByOther(task, resource);
+    }
+
+    /**
+     * 在执行权保护下按可用数量预留物品。同一任务对同种物品的正数预留会替换原值。
+     *
+     * @param r 当前步骤的执行凭据
+     * @param resource 容器或库存的资源标识
+     * @param item 物品标识
+     * @param available 现场可用的物品数量
+     * @param count 本次希望预留的非负数量
+     * @return 本次实际分配的数量
+     * @throws AgentStore.Conflict 执行权已失效
+     * @throws SQLException 统计占用或保存预留失败
+     */
+    synchronized int reserve(Run r, String resource, String item, int available, int count) throws SQLException {
+        return withRun(r, () -> reservations.reserve(r.task, resource, item, available, count));
+    }
+
+    /**
+     * 从现场数量中扣除其他任务对同一物品的有效预留。
+     *
+     * @param task 任务编号
+     * @param resource 容器或库存的资源标识
+     * @param item 物品标识
+     * @param available 现场可用的物品数量
+     * @return 可供本任务使用的非负数量
+     * @throws SQLException 统计物资预留失败
+     */
+    synchronized int free(long task, String resource, String item, int available) throws SQLException {
+        return reservations.free(task, resource, item, available);
+    }
+
+    /**
+     * 查询任务在指定资源中仍然有效的预留。
+     *
+     * @param task 任务编号
+     * @param resource 容器或库存的资源标识
+     * @return 物品标识列表，任务编号为零或没有预留时为空
+     * @throws SQLException 读取预留物品失败
+     */
+    synchronized List<String> reservedItems(long task, String resource) throws SQLException {
+        return reservations.items(task, resource);
+    }
+
+    /**
+     * 按实际取出的数量批量扣减预留，未取出的物品与原到期时间保持不变。
+     *
+     * @param run 当前步骤的执行凭据
+     * @param resource 容器或库存的资源标识
+     * @param moved 物品标识到实际取出数量的映射，空映射直接返回
+     * @throws AgentStore.Conflict 需要扣减但执行权已失效
+     * @throws SQLException 扣减或提交预留失败
+     */
+    synchronized void consumeReserved(Run run, String resource, Map<String, Integer> moved) throws SQLException {
+        if (moved.isEmpty()) return;
+        withRun(run, () -> {
+            reservations.consume(run.task, resource, moved);
+            return null;
+        });
     }
 
     /**
