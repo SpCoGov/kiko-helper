@@ -3,6 +3,7 @@
   "package": "top.spco.kiko.mixin",
   "compatibilityLevel": "JAVA_25",
   "server": [
+    "MinecraftServerMixin",
     "PlayerListMixin",
     "PlayerAttackMixin",
     "ServerGamePacketListenerAccessor",

@@ -136,6 +136,31 @@ withFixture(async (browser, endpoint, width) => {
   assert.equal(answer.body.questions[0].answer,'1 组');
   await form.waitFor({state:'hidden'});
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.click('[data-tab=config]');
+  const onDemand = page.locator('#cfg-fields [data-key=task_only_online] input');
+  await onDemand.waitFor();
+  assert.equal(await onDemand.isChecked(), false);
+  assert.equal(await page.locator('[data-key=autostop],[data-key=auto_stop]').count(), 0);
+  for (const enabled of [true, false]) {
+    await onDemand.setChecked(enabled);
+    const [reply] = await Promise.all([
+      page.waitForResponse(r => r.url().endsWith('/api/config/service') && r.request().method() === 'POST'),
+      page.click('#cfg-save')
+    ]);
+    assert.equal(reply.status(), 200);
+    assert.deepEqual(reply.request().postDataJSON().values, {task_only_online:enabled});
+    assert.equal((await reply.json()).values.task_only_online, enabled);
+    await page.waitForFunction(() => document.querySelector('#cfg-save').disabled && !document.querySelector('#cfg-fields').inert);
+    await Promise.all([
+      page.waitForResponse(r => r.url().endsWith('/api/config/service') && r.request().method() === 'GET'),
+      page.click('#cfg-reload')
+    ]);
+    await page.waitForFunction(() => !document.querySelector('#cfg-fields').inert);
+    assert.equal(await onDemand.isChecked(), enabled);
+    assert(await page.locator('#cfg-fields [data-key=enabled] input').isChecked());
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
+  console.log('PASS · ' + width + 'px · 按需上线开关保存、重读和还原');
   assert.deepEqual(errors,[]);
   await page.close();
   console.log('PASS · ' + width + 'px · 跨页冲突、保持唤醒时间、验收变更、过期记忆、数字自定义回答');

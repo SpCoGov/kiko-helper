@@ -32,10 +32,13 @@ public final class AgentRuntime {
     private final KikoConversations conv;
     private final Map<Long,Work> active=new HashMap<>();
     private final ConcurrentMap<Long,Thread> probes=new ConcurrentHashMap<>();
+    private final Set<Thread> bodyProbes=ConcurrentHashMap.newKeySet();
     private final Map<String,CommandSourceStack> contacts=new HashMap<>();
     private final AgentStore store;
     private String lastOwner="";
-    private long nextPoll;
+    // 空服暂停时原版 getTickCount() 停止增长，Kiko 自己的调度轮次仍然推进。
+    private long schedulerTick, nextPoll;
+    private CompletableFuture<Void> pendingPlayer;
     private volatile String status="等待调度";
     private static final class Work {
         final Run run;
@@ -62,6 +65,11 @@ public final class AgentRuntime {
     }
     public AgentStore store(){return store;}
     public String status(){return status;}
+
+    /** 普通世界查询可在麦泽离线时完成。只有实际执行和需要本体的现场核对会占用实体。 */
+    boolean needsPlayer() {
+        return !active.isEmpty() || pendingPlayer != null || !bodyProbes.isEmpty();
+    }
     public void contact(CommandSourceStack source){
         var caller=KikoExternalBridge.lookup(source);
         if(caller!=null && !caller.ownerKey().endsWith(":unknown"))contacts.put(caller.ownerKey(),source);
@@ -78,8 +86,10 @@ public final class AgentRuntime {
         try{store.close();}catch(SQLException e){LOG.error("关闭长期任务库失败",e);}
     }
     void stop(){
+        pendingPlayer=null;
         for(var worker:probes.values())worker.interrupt();
         probes.clear();
+        bodyProbes.clear();
         for(var entry:List.copyOf(active.values())) interrupt(entry,false);
     }
     private void interrupt(Work w,boolean uncertain){
@@ -188,6 +198,11 @@ public final class AgentRuntime {
         for(var probe:store.dueProbes()){
             if(probes.size()>=4)break;
             if(probes.containsKey(probe.task()))continue;
+            // 等待条件可以复用刚下线时的只读状态，正式验收仍需实时采样。
+            boolean needsBody=(!probe.waiting() || conv.service().idlePlayer()==null)
+                && (probe.deadline()<=0 || System.currentTimeMillis()<probe.deadline())
+                && probe.rules().stream().anyMatch(AgentWorldChecks::needsPlayer);
+            var ready=needsBody?conv.service().requestPlayer(server):CompletableFuture.<Void>completedFuture(null);
             var thread=Thread.ofVirtual().name("kiko-condition-"+probe.task()).unstarted(()->{
                 var worker=Thread.currentThread();
                 try{
@@ -196,8 +211,11 @@ public final class AgentRuntime {
                     try{
                         if(probe.deadline()>0 && System.currentTimeMillis()>=probe.deadline())
                             report=new AgentRules.Report(AgentRules.Status.UNKNOWN,new JsonArray(),"已超过等待截止时间。");
-                        else report=AgentWorldChecks.measure(server,probe.rules(),probe.mode(),
-                            ()->probes.get(probe.task())==worker && !worker.isInterrupted());
+                        else {
+                            ready.get(30,TimeUnit.SECONDS);
+                            report=AgentWorldChecks.measure(server,probe.rules(),probe.mode(),probe.waiting()?conv.service()::idlePlayer:()->null,
+                                ()->probes.get(probe.task())==worker && !worker.isInterrupted());
+                        }
                     }catch(CancellationException e){return;}
                     catch(ExecutionException | TimeoutException | RuntimeException e){
                         report=new AgentRules.Report(AgentRules.Status.UNKNOWN,new JsonArray(),"服务器暂时无法读取目标。"+e.getClass().getSimpleName());
@@ -219,9 +237,13 @@ public final class AgentRuntime {
                 }catch(InterruptedException e){worker.interrupt();}
                 catch(SQLException | RuntimeException e){
                     if(!worker.isInterrupted())LOG.warn("条件检查 #{} 暂未保存",probe.task(),e);
-                }finally{probes.remove(probe.task(),worker);}
+                }finally{
+                    bodyProbes.remove(worker);
+                    probes.remove(probe.task(),worker);
+                }
             });
             probes.put(probe.task(),thread);
+            if(needsBody)bodyProbes.add(thread);
             thread.start();
         }
     }
@@ -238,7 +260,11 @@ public final class AgentRuntime {
     }
 
     void tick(MinecraftServer server,boolean enabled,boolean eventBusy) {
-        long tick=server.getTickCount();
+        long tick=schedulerTick++;
+        if (pendingPlayer!=null && (pendingPlayer.isDone() || !enabled)) {
+            pendingPlayer=null;
+            nextPoll=tick;
+        }
         if(tick<nextPoll)return;
         nextPoll=tick+20;
         if(!enabled){status="服务已停用";return;}
@@ -251,8 +277,6 @@ public final class AgentRuntime {
                 else if(System.nanoTime()-w.started>TimeUnit.MINUTES.toNanos(10))interrupt(w,true);
             }
             if(eventBusy){status="优先处理世界事件";return;}
-            var actor=KikoPlayer.online(server);
-            if(actor==null || !actor.isAlive() || !actor.hasSession()){status="等待麦泽上线";return;}
             if(active.size()>=2){status="两个后台步骤运行中";return;}
             var players=new HashSet<String>();
             for(var player:server.getPlayerList().getPlayers())players.add(player.getUUID().toString());
@@ -265,6 +289,7 @@ public final class AgentRuntime {
             var selected=store.select(new AgentQueue.Audience(players,chats,
                 current==null?"":current.run.owner(),current==null?0:current.root,
                 current==null?0:current.run.task(),lastOwner));
+            pendingPlayer=null;
             if(selected==null){
                 status=!active.isEmpty()?"正在执行 "+active.size()+" 项":
                     store.pendingExecution()?"等待委托人上线或前一步完成":store.waitingStatus();
@@ -273,6 +298,19 @@ public final class AgentRuntime {
             var config=KikoAiConfig.load(conv.configFile());
             config.requireCredentials();
             conv.ensureHistory(server);
+            // 先选出到期且授权可执行的任务。异步上线时不领取执行权，下一轮重新核对身份和版本。
+            var ready=conv.service().requestPlayer(server);
+            if(!ready.isDone()){
+                pendingPlayer=ready;
+                status="等待麦泽上线";
+                return;
+            }
+            var actor=KikoPlayer.online(server);
+            if(ready.isCompletedExceptionally() || actor==null || !actor.isAlive() || !actor.hasSession()){
+                status="等待麦泽上线";
+                nextPoll=tick+100;
+                return;
+            }
             Run run=store.claim(num(selected,"id"),num(selected,"version"));
             if(run==null)return;
             lastOwner=run.owner();

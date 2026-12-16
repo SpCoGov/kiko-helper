@@ -26,6 +26,7 @@ import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -120,7 +121,7 @@ final class KikoJobRunner {
                                  KikoHistory.Chat chat, int pending, KikoAiConfig config, String model,
                                  MinecraftServer server, Path historyFile, Path memory,
                                  AtomicReference<SkillCatalog> jobCatalogRef, KikoTools.LiveTool live,
-                                 KikoJob<CommandSourceStack> job) {
+                                 KikoJob<CommandSourceStack> job, CompletableFuture<Void> ready) {
         var source = job.source;
         String result;
         KikoHistory.Note note = null;
@@ -129,6 +130,10 @@ final class KikoJobRunner {
         String inspectedProblem = "";
         boolean ok;
         try {
+            // LuckPerms 可能异步加载身份。只阻塞当前虚拟线程，其他会话共用同一份上线通知。
+            if (!ready.isDone()) job.activity = "等待麦泽上线";
+            ready.get(30, TimeUnit.SECONDS);
+            if (job.cancelled) throw new InterruptedException();
             try (var reader = new KikoHistory(historyFile)) {
                 OpenAi.Transport baseTransport = OpenAi.transport(config);
                 var compression = new ContextCompression(model, config, baseTransport, job.telemetry, compact ? "compact" : "main");

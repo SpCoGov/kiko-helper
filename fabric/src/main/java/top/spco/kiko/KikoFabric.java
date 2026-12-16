@@ -107,7 +107,11 @@ public final class KikoFabric implements DedicatedServerModInitializer {
             if (success) KikoRecipes.clearIndex();
         });
         ServerTickEvents.END_SERVER_TICK.register(KikoWarehouseVisualizer::tick);
-        ServerTickEvents.END_SERVER_TICK.register(server -> chats.tick(server, service.enabled()));
+        ServerTickEvents.END_SERVER_TICK.register(this::finishTick);
+        EmptyServerTick.EVENT.register(server -> {
+            service.tick(server);
+            finishTick(server);
+        });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             KikoExternalBridge.detach();
             chats.close();
@@ -270,6 +274,13 @@ public final class KikoFabric implements DedicatedServerModInitializer {
                 .then(Commands.argument("prompt", StringArgumentType.greedyString())
                     .executes(context -> chats.message(context.getSource(), StringArgumentType.getString(context, "prompt"))))
         ));
+    }
+
+    /** 游戏时钟暂停时仍需处理到期任务和管理命令。 */
+    private void finishTick(MinecraftServer server) {
+        if (!server.isRunning()) return;
+        chats.tick(server, service.enabled());
+        service.releaseIdlePlayer(server);
     }
 
     private LiteralArgumentBuilder<CommandSourceStack> killAuraCommand() {

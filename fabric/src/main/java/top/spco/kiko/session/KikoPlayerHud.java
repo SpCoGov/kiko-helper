@@ -88,10 +88,13 @@ final class KikoPlayerHud {
     private CompletableFuture<FilteredText> filteredReply;
 
     private final java.util.function.BooleanSupplier agentAvailable;
+    private final java.util.function.Function<MinecraftServer, String> serviceStatus;
 
     KikoPlayerHud(Path configFile, KikoSkillService skillService, McwWiki wiki,
-                  java.util.function.BooleanSupplier agentAvailable) {
+                  java.util.function.BooleanSupplier agentAvailable,
+                  java.util.function.Function<MinecraftServer, String> serviceStatus) {
         this.agentAvailable = agentAvailable;
+        this.serviceStatus = serviceStatus;
         this.configFile = configFile;
         this.skillService = skillService;
         this.wiki = wiki;
@@ -163,6 +166,10 @@ final class KikoPlayerHud {
         }
         replies.addLast(formatted);
         if (server != null) flushReplies(server);
+    }
+
+    boolean hasPendingReplies() {
+        return !replies.isEmpty();
     }
 
     void flushReplies(MinecraftServer server) {
@@ -244,7 +251,7 @@ final class KikoPlayerHud {
         if (tick % SharedConstants.TICKS_PER_SECOND != 0) return;
         if (!sidebars.isEmpty()) {
             var config = sidebarConfig();
-            String serviceStatus = KikoConversations.serviceStatus(server, serviceEnabled);
+            String serviceStatus = this.serviceStatus.apply(server);
             for (var player : server.getPlayerList().getPlayers()) {
                 String owner = player.getUUID().toString();
                 var sidebar = sidebars.get(owner);
@@ -337,7 +344,7 @@ final class KikoPlayerHud {
         var sidebar = sidebars.computeIfAbsent(owner, ignored -> new KikoSidebar());
         var server = source.getServer();
         updateSidebar(server, player, owner, sidebar, sidebarConfig(),
-            KikoConversations.serviceStatus(server, serviceEnabled), serviceEnabled, running, history);
+            serviceStatus.apply(server), serviceEnabled, running, history);
         var msg = KikoMessages.success(titleMsg + "（" + theme.displayName + "）")
             .append("\n")
             .append(KikoMessages.styled("  侧栏颜色：", KikoMessages.MUTED))
@@ -383,7 +390,7 @@ final class KikoPlayerHud {
         for (var player : server.getPlayerList().getPlayers()) {
             if (player.getUUID().toString().equals(owner)) {
                 updateSidebar(server, player, owner, sidebar, sidebarConfig(),
-                    KikoConversations.serviceStatus(server, serviceEnabled), serviceEnabled, running, history);
+                    serviceStatus.apply(server), serviceEnabled, running, history);
                 break;
             }
         }

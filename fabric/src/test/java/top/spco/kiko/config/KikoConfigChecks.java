@@ -95,6 +95,10 @@ public final class KikoConfigChecks {
             KikoSettings.SPEC.correct(defaults);
             assert defaults.entrySet().stream().allMatch(entry -> entry.getComment() != null);
             assert KikoSettings.readValues(defaults).equals(new KikoSettings(false, null));
+            assert defaults.get("task_only_online") == Boolean.FALSE;
+            assert !defaults.contains("auto_stop") && !defaults.contains("autostop");
+            defaults.remove("task_only_online");
+            assert !KikoSettings.readValues(defaults).taskOnlyOnline();
             assert defaults.entrySet().stream().noneMatch(e -> e.getKey().startsWith("aura_"));
             defaults.set("aura_enabled", true);
             defaults.set("aura_types", List.of("minecraft:zombie"));
@@ -126,11 +130,15 @@ public final class KikoConfigChecks {
             assert eventRules.update("attack_on", 0).update("hunger_below", 3).hungerDisabledTools()
                 .equals(List.of("dispatch_workers", "send_public_chat"));
             assert eventRules.update("hunger_off", 0).attackDisabledTools().equals(List.of("execute_command"));
-            var withWeb = new KikoSettings(true, spawn, customWeb, eventRules);
+            var withWeb = new KikoSettings(true, spawn, customWeb, eventRules, true);
+            var changed = withWeb.withEnabled(false).withSpawn(null).withEvents(EventSubscriptions.DEFAULT);
+            assert changed.taskOnlyOnline() && !changed.enabled() && changed.spawn() == null;
+            assert changed.web().equals(customWeb) && changed.events().equals(EventSubscriptions.DEFAULT);
             withWeb.writeValues(values);
             Files.writeString(path, KikoToml.format(values));
             assert KikoSettings.SPEC.isCorrect(KikoToml.read(path));
             assert KikoSettings.readValues(KikoToml.read(path)).equals(withWeb);
+            assert !Files.readString(path).contains("auto_stop") && !Files.readString(path).contains("autostop");
             try {
                 new KikoSettings.Web(true, "0.0.0.0", 9910, "too-short");
                 throw new AssertionError("Short web_admin_token accepted");

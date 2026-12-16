@@ -16,7 +16,10 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 import top.spco.kiko.KikoFabric;
 import top.spco.kiko.KikoPlayer;
+import top.spco.kiko.KikoService;
 import top.spco.kiko.ai.KikoIntent;
+import top.spco.kiko.config.KikoSettings;
+import top.spco.kiko.web.KikoWebServer;
 
 import java.util.List;
 import java.util.Map;
@@ -72,6 +75,7 @@ public final class AgentGameTest {
                 try (var model = new LoopbackModel(chats.configFile())) {
                     stock(model);
                     handoff(model);
+                    lifecycle(model);
                 } catch (Throwable ex) {
                     ex.printStackTrace();
                     result.completeExceptionally(ex);
@@ -193,5 +197,98 @@ public final class AgentGameTest {
         model.chat("C").reply("已回答独立请求");
         until("C completed", () -> chats.runningJob("console") == null);
         System.out.println("PASS inbox · PROGRESS/STEER/CANCEL stayed with A · B unchanged · ASK completed");
+    }
+    /** 使用 Web 的真实保存路径切换配置，空闲、按需上线和常驻模式均在同一个服务实例内验证。 */
+    private void lifecycle(LoopbackModel model) throws Exception {
+        var backendFactory = KikoService.class.getDeclaredMethod("createWebBackend", MinecraftServer.class, KikoConversations.class);
+        backendFactory.setAccessible(true);
+        var backend = (KikoWebServer.Backend) backendFactory.invoke(chats.service(), server, chats);
+        var initial = backend.serviceSettings();
+        var spawn = onServer(() -> new KikoSettings.Spawn(bot.level().dimension().identifier().toString(), .5, 20, 33.5, 0, 0));
+        var lazy = new KikoSettings(true, spawn, initial.web(), initial.events(), true);
+        check(backend.saveServiceSettings(initial, lazy) == null, "enable task-only mode");
+        until("idle after hot reload", () -> KikoPlayer.online(server) == null);
+        check(backend.liveSnapshot().serviceStatus().contains("待命"), "idle status");
+        onServer(() -> {
+            var src = server.createCommandSourceStack();
+            check(chats.isServiceEnabled() && chats.service().setEnabled(src, true) == 1, "service should remain enabled");
+            check(KikoPlayer.online(server) == null, "start in idle mode must not spawn");
+            check(chats.message(src, "测前台任务") == 1, "start a foreground task");
+            check(KikoPlayer.online(server) != null, "foreground did not request the player");
+            return null;
+        });
+        var front = model.chat("foreground");
+        var first = onServer(() -> KikoPlayer.online(server));
+        var actor = AgentStore.Actor.web();
+        var db = chats.agent().store();
+        var task = db.call(actor, "create", args("title:'并行检查',goal:'后台检查',acceptance:'清点',offline:true"));
+        var query = args("id:" + num(task, "id"));
+        var back = model.chat("parallel background");
+        front.reply("前台已完成");
+        until("foreground finished", () -> chats.runningJob("console") == null);
+        check(onServer(() -> first == KikoPlayer.online(server) && chats.needsPlayer()),
+            "first completed job released another job's player");
+        String checkpoint = args("state:'paused',progress:'已核对',done:0,seconds:0,lesson:''").toString();
+        back.call("pause_parallel", "task_checkpoint", checkpoint);
+        until("idle after both jobs", () -> !chats.needsPlayer() && KikoPlayer.online(server) == null);
+        check(str(db.call(actor,"task",query), "state").equals("paused"), "paused job must stay paused");
+        var later = db.call(actor, "create", args("title:'唤醒检查',goal:'后台唤醒',acceptance:'清点',offline:true,seconds:2"));
+        check(str(later, "state").equals("waiting"), "timer was not waiting");
+        int start = onServer(server::getTickCount);
+        until("no idle respawn", () -> server.getTickCount() > start + 110);
+        check(onServer(() -> KikoPlayer.online(server) == null), "maintenance woke a future task");
+        var wake = model.chat("background wake from idle");
+        check(onServer(() -> KikoPlayer.online(server) != null), "due task did not log in");
+        onServer(() -> {
+            var player = KikoPlayer.online(server);
+            player.teleportTo(2.5, 20, 31.5);
+            player.getInventory().setItem(14, new ItemStack(Items.EMERALD, 7));
+            return null;
+        });
+        wake.call("pause_wake", "task_checkpoint", checkpoint);
+        until("idle after timed task", () -> !chats.needsPlayer() && KikoPlayer.online(server) == null);
+        idleChecks();
+        check(backend.saveServiceSettings(lazy, initial) == null, "restore permanent mode");
+        until("permanent mode online", () -> KikoPlayer.online(server) != null);
+        System.out.println("PASS task-only lifecycle · hot reload, parallel work, idle, timer and persistent mode");
+    }
+
+    /** 复查等待条件时不应反复登录。检查两轮，核对待命位置、背包以及在线条件互不影响。 */
+    private void idleChecks() throws Exception {
+        var db = chats.agent().store();
+        var actor = AgentStore.Actor.web();
+        var idle = onServer(() -> chats.service().idlePlayer());
+        check(idle != null && idle.items().get("minecraft:emerald") == 7, "missing idle inventory");
+        var query = onServer(() -> {
+            var task = db.call(actor, "create", args("title:'待命复查',goal:'等待',acceptance:'核对',offline:true"));
+            var id = num(task, "id");
+            var rule = args("conditions:[{type:'inventory',target:'Kiko',item:'emerald',value:7},"
+                + "{type:'position',x:2,y:20,z:31,value:1},{type:'equipment',target:'head',item:'air'},"
+                + "{type:'player_online',target:'Kiko'}]");
+            rule.addProperty("id", id);
+            rule.addProperty("version", num(task, "version"));
+            db.call(actor, "condition", rule);
+            return args("id:" + id);
+        });
+        long previous = 0;
+        for (int round = 0; round < 2; round++) {
+            long last = previous;
+            until("idle measurement", () -> {
+                var result = db.call(actor, "task", query).get("wait_result");
+                return result != null && result.isJsonObject() && num(result.getAsJsonObject(), "at") > last;
+            });
+            var report = db.call(actor, "task", query).getAsJsonObject("wait_result");
+            previous = num(report, "at");
+            var readings = report.getAsJsonArray("observations");
+            for (int i=0; i<4; i++) {
+                String expected = i == 3 ? "FAIL" : "PASS";
+                check(str(readings.get(i).getAsJsonObject(), "status").equals(expected), "idle observation " + readings.get(i));
+            }
+            check(onServer(() -> chats.service().idlePlayer() == idle && KikoPlayer.online(server) == null),
+                "a waiting task logged in the player");
+        }
+        query.addProperty("version", num(db.call(actor, "task", query), "version"));
+        db.call(actor, "cancel", query);
+        System.out.println("PASS sleeping player checks · inventory, position, equipment, online without reconnecting");
     }
 }

@@ -99,7 +99,8 @@
   function renderService(v) {
     const spawn = [["x","X"],["y","Y"],["z","Z"],["yaw","水平朝向 yaw"],["pitch","俯仰角 pitch"]];
     return `<div class="cfg-scope">
-      ${card("麦泽服务", "关闭后麦泽下线并停止当前任务。网页管理面板可独立运行。", toggle(v,"enabled","启用麦泽"))}
+      ${card("麦泽服务", "停用服务会取消当前任务。启用按需上线后，空闲时仍能接收消息和调度任务。",
+        grid(toggle(v,"enabled","启用麦泽") + toggle(v,"task_only_online","仅在执行任务时上线")))}
       ${eventFields(v)}
       ${card("出生点", "麦泽下次上线或重生时使用。维度留空使用世界出生点。",
         grid(field(v,"dimension","维度 ID","text","",'placeholder="minecraft:overworld"') +

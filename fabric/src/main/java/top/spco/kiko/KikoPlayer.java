@@ -19,6 +19,7 @@ import net.fabricmc.fabric.api.networking.v1.context.PacketContext;
 import net.fabricmc.fabric.api.networking.v1.context.PacketContextProvider;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.UnconfiguredPipelineHandler;
 import net.minecraft.network.chat.Component;
@@ -34,6 +35,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.server.network.FilteredText;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
@@ -52,7 +54,10 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.function.BiConsumer;
@@ -130,6 +135,39 @@ public final class KikoPlayer extends ServerPlayer {
 
     public boolean isWorker() {
         return worker;
+    }
+
+    /**
+     * 仅供本次待命期间的条件检查使用。只保存标识与数量，不保留服务器实体、物品栈或世界引用。
+     *
+     * @param location 下线前的位置与朝向
+     * @param items 按物品 ID 汇总的背包数量
+     * @param equipment 各装备栏的物品 ID
+     */
+    public record IdleState(KikoSettings.Spawn location, Map<String, Integer> items, Map<EquipmentSlot, String> equipment) {
+        public IdleState {
+            items = Map.copyOf(items);
+            equipment = Map.copyOf(equipment);
+        }
+    }
+
+    /** 在回收工作分身和还原临时手持物之后记录待命状态。 */
+    IdleState idleState() {
+        var location = new KikoSettings.Spawn(level().dimension().identifier().toString(),
+            getX(), getY(), getZ(), getYRot(), getXRot());
+        var items = new HashMap<String, Integer>();
+        var inventory = getInventory();
+        for (int i = 0; i < inventory.getContainerSize(); i++) {
+            var stack = inventory.getItem(i);
+            if (!stack.isEmpty()) items.merge(BuiltInRegistries.ITEM.getKey(stack.getItem()).toString(),
+                stack.getCount(), Integer::sum);
+        }
+        var equipment = new EnumMap<EquipmentSlot, String>(EquipmentSlot.class);
+        for (var slot : EquipmentSlot.VALUES) {
+            var stack = getItemBySlot(slot);
+            equipment.put(slot, stack.isEmpty() ? "minecraft:air" : BuiltInRegistries.ITEM.getKey(stack.getItem()).toString());
+        }
+        return new IdleState(location, items, equipment);
     }
 
     public static boolean isReservedName(String raw) {
@@ -439,6 +477,11 @@ public final class KikoPlayer extends ServerPlayer {
     }
 
     public void leave() {
+        leave("麦泽服务已停止");
+    }
+
+    /** 断开虚拟连接并交由原版保存玩家数据，日志区分按需下线与停用服务。 */
+    void leave(String reason) {
         aura.restore();
         KikoElytra.cancel(this);
         KikoConsume.cancel(this);
@@ -448,7 +491,7 @@ public final class KikoPlayer extends ServerPlayer {
         stopNavigationInput();
         virtualNametag.destroyAll();
         if (local.isConnected()) {
-            local.disconnect(Component.literal("麦泽服务已停止"));
+            local.disconnect(Component.literal(reason));
             local.handleDisconnection();
         }
         var players = level().getServer().getPlayerList();

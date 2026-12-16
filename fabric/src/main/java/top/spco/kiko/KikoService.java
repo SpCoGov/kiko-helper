@@ -51,6 +51,11 @@ public final class KikoService {
     private static final Logger LOG = LogUtils.getLogger();
     private volatile KikoSettings settings;
     private CompletableFuture<Runnable> permissions;
+    private CompletableFuture<Void> pendingPlayer;
+    private long pendingSince;
+    private int maintenanceTicks;
+    private KikoPlayer.IdleState idlePlayer;
+    private KikoSettings.Spawn activeSpawn;
     private Runnable activePermissionsRelease;
     private final List<AutoCloseable> lpSubscriptions = new ArrayList<>();
     private String lastSpawnError;
@@ -101,7 +106,7 @@ public final class KikoService {
             appliedEnabled = settings.enabled();
             appliedWeb = settings.web();
             registerLuckPermsStyleWatcher(server);
-            maintain(server);
+            if (wantsPlayer()) maintain(server);
             if (settings.web().enabled()) startWeb(server, chats, settings.web());
         } catch (IOException invalid) {
             settings = null;
@@ -110,6 +115,48 @@ public final class KikoService {
     }
 
     public boolean enabled() { return settings != null && settings.enabled(); }
+
+    private boolean wantsPlayer() {
+        var current = settings;
+        return current != null && current.enabled()
+            && (!current.taskOnlyOnline() || conversations.needsPlayer());
+    }
+
+    /** 在侧栏和 Web 面板区分正常待命、权限加载和异常掉线。 */
+    public String status(MinecraftServer server) {
+        if (enabled() && !wantsPlayer() && KikoPlayer.online(server) == null) return "待命（按需上线）";
+        return KikoConversations.serviceStatus(server, enabled());
+    }
+
+    /**
+     * 在服务器线程为已经接到的任务请求实体。并发任务共享同一次权限加载，调用者不得阻塞服务器线程。
+     *
+     * @param server 当前专用服务器
+     * @return 实体已上线且存活时完成的通知，停用服务或生成失败时以异常结束
+     */
+    public CompletableFuture<Void> requestPlayer(MinecraftServer server) {
+        if (!enabled()) return CompletableFuture.failedFuture(new IOException("麦泽服务已停用。"));
+        if (ready(server)) return CompletableFuture.completedFuture(null);
+        if (pendingPlayer != null) return pendingPlayer;
+        var future = new CompletableFuture<Void>();
+        pendingPlayer = future;
+        pendingSince = System.nanoTime();
+        maintain(server);
+        return future;
+    }
+
+    private static boolean ready(MinecraftServer server) {
+        var player = KikoPlayer.online(server);
+        return player != null && player.hasSession() && player.isAlive();
+    }
+
+    private void finishPlayerRequest(Throwable failure) {
+        var future = pendingPlayer;
+        pendingPlayer = null;
+        if (future == null) return;
+        if (failure == null) future.complete(null);
+        else future.completeExceptionally(failure);
+    }
 
     public EventSubscriptions subscriptions() {
         return settings.events();
@@ -120,7 +167,7 @@ public final class KikoService {
         var current = latestSettings();
         var next = current.events().update(action, threshold);
         if (!next.equals(current.events()))
-            save(new KikoSettings(current.enabled(), current.spawn(), current.web(), next));
+            save(current.withEvents(next));
         return next;
     }
 
@@ -130,6 +177,7 @@ public final class KikoService {
             if (player.hasSession()) {
                 if (player.readyToRespawn() || (respawnNow && player.isDeadOrDying())) {
                     player.respawn(server, spawnPoint(server));
+                    activeSpawn = settings.spawn();
                     var respawned = KikoPlayer.online(server);
                     if (respawned != null && respawned.hasSession()) respawned.refreshExternalDisplayStyle();
                 }
@@ -152,7 +200,9 @@ public final class KikoService {
                 permissions = LpBridge.saveAndLoadMainKiko();
                 return false;
             }
-            KikoPlayer.spawn(server, spawnPoint(server));
+            KikoPlayer.spawn(server, loginPoint(server));
+            activeSpawn = settings.spawn();
+            idlePlayer = null;
             if (release != null) {
                 releaseActivePermissions();
                 activePermissionsRelease = release;
@@ -163,6 +213,26 @@ public final class KikoService {
         } finally {
             if (!spawnedOk && release != null) release.run();
         }
+    }
+
+    /** 仅限服务器线程。出生点变化或重新上线后不再提供旧位置和背包。 */
+    public KikoPlayer.IdleState idlePlayer() {
+        return enabled() && Objects.equals(activeSpawn, settings.spawn()) ? idlePlayer : null;
+    }
+
+    private KikoSettings.Spawn loginPoint(MinecraftServer server) {
+        var previous = idlePlayer();
+        if (previous != null) {
+            var point = previous.location();
+            try {
+                var level = KikoPlayer.validateSpawnLevel(server, point);
+                if (level.getWorldBorder().isWithinBounds(BlockPos.containing(point.x(), point.y(), point.z())))
+                    return point;
+            } catch (IOException ignored) {
+                // 待命期间维度可能被移除，此时使用最新的出生点。
+            }
+        }
+        return spawnPoint(server);
     }
 
     private KikoSettings.Spawn spawnPoint(MinecraftServer server) {
@@ -180,8 +250,7 @@ public final class KikoService {
             reconcileWeb(server, current.web());
             if (appliedEnabled != current.enabled()) {
                 appliedEnabled = current.enabled();
-                if (appliedEnabled) maintain(server);
-                else {
+                if (!appliedEnabled) {
                     conversations.cancelAll();
                     stopFakePlayer(server);
                 }
@@ -193,22 +262,42 @@ public final class KikoService {
             }
             return;
         }
+        if (!wantsPlayer()) return;
         var player = KikoPlayer.online(server);
-        if ((permissions != null && permissions.isDone())
+        if (pendingPlayer != null && ready(server)) finishPlayerRequest(null);
+        if (pendingPlayer != null && System.nanoTime() - pendingSince >= TimeUnit.SECONDS.toNanos(30)) {
+            finishPlayerRequest(new IOException("等待麦泽上线超时，请检查服务器日志。"));
+        }
+        if ((player == null && permissions == null && lastSpawnError == null)
+            || (permissions != null && permissions.isDone())
             || (lastSpawnError == null && player != null && player.hasSession() && player.readyToRespawn())
-            || server.getTickCount() % 100 == 0) {
+            || ++maintenanceTicks >= 100) {
             maintain(server);
+        }
+    }
+
+    /** 等会话、移动租约、后台步骤和待发公屏消息都结算后再下线，保留服务和任务库。 */
+    void releaseIdlePlayer(MinecraftServer server) {
+        if (!enabled() || wantsPlayer()) return;
+        if (pendingPlayer != null || permissions != null || activePermissionsRelease != null
+            || lastSpawnError != null || KikoPlayer.online(server) != null || !KikoPlayer.onlineWorkers(server).isEmpty()) {
+            removePlayers(server, true);
         }
     }
 
     private void maintain(MinecraftServer server) {
         if (!enabled()) return;
+        maintenanceTicks = 0;
         try {
-            if (ensurePlayer(server, false)) lastSpawnError = null;
+            if (ensurePlayer(server, false)) {
+                lastSpawnError = null;
+                if (pendingPlayer != null && ready(server)) finishPlayerRequest(null);
+            }
         } catch (IOException | RuntimeException failure) {
             String reason = failure.toString();
             if (!reason.equals(lastSpawnError)) LOG.error("无法生成 Kiko，将重试", failure);
             lastSpawnError = reason;
+            finishPlayerRequest(failure);
         }
     }
 
@@ -222,6 +311,12 @@ public final class KikoService {
     }
 
     private void stopFakePlayer(MinecraftServer server) {
+        idlePlayer = null;
+        removePlayers(server, false);
+    }
+
+    private void removePlayers(MinecraftServer server, boolean idle) {
+        if (pendingPlayer != null) finishPlayerRequest(new IOException("麦泽已下线。"));
         KikoConsume.close();
         KikoElytra.close();
         KikoVillagers.close();
@@ -233,7 +328,13 @@ public final class KikoService {
         }
         KikoWorkers.evacuateAllOnlineWorkers(server);
         var player = KikoPlayer.online(server);
-        if (player != null) player.leave();
+        if (player != null) {
+            if (idle && player.isAlive() && player.hasSession()) {
+                player.aura().restore();
+                idlePlayer = player.idleState();
+            }
+            player.leave(idle ? "麦泽空闲，按需下线" : "麦泽服务已停止");
+        }
         releaseActivePermissions();
         lastSpawnError = null;
     }
@@ -310,11 +411,13 @@ public final class KikoService {
         try {
             if (enabled != enabled()) {
                 var current = latestSettings();
-                save(new KikoSettings(enabled, current.spawn(), current.web(), current.events()));
+                save(current.withEnabled(enabled));
             }
-            boolean spawned = enabled && ensurePlayer(server, true);
+            boolean idle = enabled && !wantsPlayer();
+            boolean spawned = enabled && !idle && ensurePlayer(server, true);
             if (!enabled) stopFakePlayer(server);
             KikoMessages.send(source, !enabled ? KikoMessages.info("麦泽服务已停用。")
+                : idle ? KikoMessages.success("麦泽服务已启用，接到任务后自动上线。")
                 : spawned ? KikoMessages.success("麦泽服务已启用，Kiko 已就位。")
                 : KikoMessages.info("麦泽服务已启用，正在加载 Kiko 的权限资料…"));
             return 1;
@@ -340,7 +443,8 @@ public final class KikoService {
             var spawn = new KikoSettings.Spawn(source.getLevel().dimension().identifier().toString(),
                 pos.x, pos.y, pos.z, rotation.y, rotation.x);
             var current = latestSettings();
-            save(new KikoSettings(current.enabled(), spawn, current.web(), current.events()));
+            save(current.withSpawn(spawn));
+            idlePlayer = null;
             String coords = String.format(Locale.ROOT, "(%.1f, %.1f, %.1f)", pos.x, pos.y, pos.z);
             KikoMessages.send(source, KikoMessages.success("已设置 Kiko 下次生成位置：")
                 .append(KikoMessages.styled(spawn.dimension() + " " + coords, KikoMessages.SKY)));
@@ -510,11 +614,11 @@ public final class KikoService {
                     for (var player : server.getPlayerList().getPlayers()) {
                         onlineOwners.add(player.getUUID().toString());
                         if (player instanceof KikoPlayer) continue;
-                        if (KikoWorld.isCarpetFakePlayer(player)) fakePlayers++;
-                        else realPlayers++;
+                        if (KikoWorld.isRealPlayer(player)) realPlayers++;
+                        else fakePlayers++;
                     }
                     return new KikoWebServer.LiveSnapshot(
-                        KikoConversations.serviceStatus(server, enabled()),
+                        status(server),
                         enabled(),
                         realPlayers,
                         fakePlayers,

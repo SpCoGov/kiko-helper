@@ -20,6 +20,13 @@ public final class AgentPanelFixture {
         try(var history=new KikoHistory(path);
             var data=new AgentStore(dir.resolve("kiko-agent.sqlite3"),clock::get);
             var web=new KikoWebServer("127.0.0.1",0,new KikoWebServer.Backend(){
+                private volatile KikoSettings service = new KikoSettings(true, null);
+                public KikoSettings serviceSettings(){return service;}
+                public synchronized String saveServiceSettings(KikoSettings expected, KikoSettings next){
+                    if (!service.equals(expected)) return "服务配置已修改";
+                    service = next;
+                    return null;
+                }
                 public String adminToken(){return login;}
                 public Path configFile(){return dir.resolve("ai.toml");}
                 public AgentStore agentStore(){return data;}

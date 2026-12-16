@@ -28,10 +28,12 @@ public final class KikoConfigEditor {
         "compact_threshold_tokens", "history_turns", "conversation_idle_minutes", "context_window_tokens",
         "proxy", "web_search", "mcw_wiki", "openai_project_id", "openai_admin_key", "quota_snapshot");
     private static final Set<String> SERVICE = Set.of("enabled", "dimension", "x", "y", "z", "yaw", "pitch",
+        "task_only_online",
         "event_attack", "event_hunger", "event_hunger_threshold", "event_attack_disabled_tools",
         "event_hunger_disabled_tools", "web_enabled", "web_host", "web_port", "web_admin_token");
     private static final Set<String> SECRETS = Set.of("api_key", "openai_admin_key", "web_admin_token");
-    private static final Set<String> FLAGS = Set.of("web_search", "mcw_wiki", "enabled", "event_attack", "web_enabled");
+    private static final Set<String> FLAGS = Set.of("web_search", "mcw_wiki", "enabled", "task_only_online",
+        "event_attack", "web_enabled");
     private static final Set<String> LISTS = Set.of("models", "subagent_models", "event_attack_disabled_tools", "event_hunger_disabled_tools");
     private static final Set<String> COUNTS = Set.of("max_output_tokens", "max_tool_calls", "max_workers",
         "compact_threshold_tokens", "history_turns", "conversation_idle_minutes", "web_port", "event_hunger_threshold");

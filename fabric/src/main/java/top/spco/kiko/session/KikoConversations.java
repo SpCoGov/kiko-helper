@@ -80,7 +80,7 @@ public final class KikoConversations {
     private final Path configFile = FabricLoader.getInstance().getConfigDir().resolve(KikoAiConfig.PATH);
     private final McwWiki wiki = new McwWiki();
     private final KikoSkillService skillService = new KikoSkillService(configFile.resolveSibling("skills"));
-    private final KikoPlayerHud hud = new KikoPlayerHud(configFile, skillService, wiki, () -> agent() != null);
+    private final KikoPlayerHud hud;
     private final KikoEntityLease entityLease = new KikoEntityLease();
     private final KikoWorldEvents events = new KikoWorldEvents();
     private final KikoAuraControl aura = new KikoAuraControl(System::nanoTime);
@@ -101,6 +101,19 @@ public final class KikoConversations {
 
     public KikoConversations(KikoService service) {
         this.service = service;
+        hud = new KikoPlayerHud(configFile, skillService, wiki, () -> agent() != null, service::status);
+    }
+
+    /**
+     * 服务器线程上的实体需求。查看上下文、压缩历史或等待下一次唤醒不会独自让麦泽上线。
+     * @return 当前有实体任务、直接寻路、尚未发完的公屏消息或依赖本体的现场检查
+     */
+    public boolean needsPlayer() {
+        if (entityLease.inUse() || hud.hasPendingReplies() || (agent != null && agent.needsPlayer())) return true;
+        for (var job : running.values()) {
+            if (job.kind == KikoJob.Kind.QUESTION || job.kind == KikoJob.Kind.WORLD_EVENT) return true;
+        }
+        return false;
     }
 
     KikoService service() {
@@ -446,7 +459,7 @@ public final class KikoConversations {
     }
 
     public int adminGoto(CommandSourceStack source, BlockPos pos, int range, KikoNavigator.Travel travel) {
-        return KikoCommandRouter.adminGotoStops(entityLease, source, List.of(new KikoNavigator.Stop(pos, range)), travel);
+        return KikoCommandRouter.adminGotoStops(this, source, List.of(new KikoNavigator.Stop(pos, range)), travel);
     }
 
     public int adminGotoRoute(CommandSourceStack source, String rawWaypoints, KikoNavigator.Travel travel) {
@@ -455,7 +468,7 @@ public final class KikoConversations {
             KikoMessages.send(source, KikoMessages.error(parsed.error()));
             return 0;
         }
-        return KikoCommandRouter.adminGotoStops(entityLease, source, parsed.stops(), travel.withParticles(parsed.particles()));
+        return KikoCommandRouter.adminGotoStops(this, source, parsed.stops(), travel.withParticles(parsed.particles()));
     }
 
     public int adminGotoStop(CommandSourceStack source) {
@@ -702,9 +715,10 @@ public final class KikoConversations {
         SkillCatalog initialScoped = fullCatalog == null ? null : fullCatalog.forOwner(owner, callerName);
         var jobCatalogRef = new AtomicReference<>(initialScoped);
         KikoTools.LiveTool live = KikoJobRunner.buildLiveToolExecutor(this, server, owner, source, job);
+        var ready = question || event ? service.requestPlayer(server) : CompletableFuture.<Void>completedFuture(null);
         job.worker = Thread.ofVirtual().unstarted(() ->
             KikoJobRunner.executeJobWorker(this, owner, callerName, externalCaller, hasAutoIdleSession,
-                compact, inspect, question, chat, pending, config, model, server, historyFile, memory, jobCatalogRef, live, job));
+                compact, inspect, question, chat, pending, config, model, server, historyFile, memory, jobCatalogRef, live, job, ready));
         running.put(owner, job);
         // 事件从派发时就可查看，保留 startWork 以允许首轮调用管理工具。
         if (event) recordQuestion(owner, job);

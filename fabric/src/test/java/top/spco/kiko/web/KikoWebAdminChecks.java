@@ -708,21 +708,25 @@ public final class KikoWebAdminChecks {
         var current = configRequest(client, service, cookie, null);
         assert current.statusCode() == 200 && !current.body().contains(backend.adminToken());
         assert !current.body().contains("aura");
+        assert !json(current.body()).getAsJsonObject("values").get("task_only_online").getAsBoolean();
+        assert !current.body().contains("auto_stop") && !current.body().contains("autostop");
         String revision = json(current.body()).get("revision").getAsString();
         for (var invalid : List.of("{\"event_hunger_threshold\":0}", "{\"dimension\":\"minecraft:overworld\"}",
+                "{\"task_only_online\":\"true\"}", "{\"auto_stop\":true}", "{\"autostop\":true}",
                 "{\"aura_enabled\":true}", "{\"aura_categories\":[\"monster\"]}", "{\"aura_types\":[\"zombie\"]}",
                 "{\"web_admin_token\":\"short\"}", "{\"event_hunger_disabled_tools\":[1]}", "{\"web_port\":0}")) {
             var bad = configRequest(client, service, cookie, "{\"revision\":\""+revision+"\",\"values\":"+invalid+"}");
             assert bad.statusCode() == 400 && !bad.body().contains(backend.adminToken());
         }
         String serviceEdit = """
-            {"revision":"%s","values":{"event_attack":false,"event_hunger":"any","event_hunger_threshold":8,
+            {"revision":"%s","values":{"task_only_online":true,"event_attack":false,"event_hunger":"any","event_hunger_threshold":8,
             "event_hunger_disabled_tools":["send_public_chat"],"dimension":"minecraft:overworld",
             "x":1.5,"y":80,"z":-23,"yaw":90,"pitch":0}}
             """.formatted(revision);
         var changed = configRequest(client, service, cookie, serviceEdit);
         assert changed.statusCode() == 200 && !changed.body().contains(backend.adminToken());
         var updated = backend.serviceSettings();
+        assert updated.taskOnlyOnline() && json(changed.body()).getAsJsonObject("values").get("task_only_online").getAsBoolean();
         assert updated.web().adminToken().equals(backend.adminToken()) && updated.spawn().yaw() == 90;
         assert !updated.events().attack() && updated.events().hungerDisabledTools().equals(List.of("send_public_chat"));
         assert configRequest(client, service, cookie, serviceEdit).statusCode() == 409;

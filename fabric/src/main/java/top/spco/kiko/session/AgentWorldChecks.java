@@ -25,6 +25,7 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 import static top.spco.kiko.session.AgentRules.*;
 
@@ -33,7 +34,18 @@ final class AgentWorldChecks {
     private static final org.slf4j.Logger LOG=LogUtils.getLogger();
     private AgentWorldChecks() {}
 
-    static Report measure(MinecraftServer server, List<Rule> rules, String mode, BooleanSupplier live)
+    /** 只有检查麦泽自身时才请求上线。玩家是否在线的条件必须原样观测，不能为了检查而改变结果。 */
+    static boolean needsPlayer(Rule rule) {
+        return switch (rule.type()) {
+            case "equipment", "position" -> true;
+            case "inventory" -> rule.target().isBlank() || rule.target().equalsIgnoreCase(KikoPlayer.NAME)
+                || rule.target().equalsIgnoreCase(KikoPlayer.ID.toString());
+            default -> false;
+        };
+    }
+
+    static Report measure(MinecraftServer server, List<Rule> rules, String mode,
+                          Supplier<KikoPlayer.IdleState> idleState, BooleanSupplier live)
         throws InterruptedException, ExecutionException, TimeoutException {
         var prepared=new HashMap<Rule,Reading>();
         var warehouses=new HashMap<String,JsonObject>();
@@ -66,10 +78,11 @@ final class AgentWorldChecks {
         return server.submit(()->{
             if(!live.getAsBoolean())throw new CancellationException();
             var readings=new ArrayList<Reading>();
+            var idle=idleState.get();
             for(var rule:rules) {
                 if(!live.getAsBoolean())throw new CancellationException();
                 try{
-                    readings.add(prepared.computeIfAbsent(rule,r->read(server,r,warehouses.get(r.target()))));
+                    readings.add(prepared.computeIfAbsent(rule,r->read(server,r,warehouses.get(r.target()),idle)));
                 }catch(RuntimeException ex){
                     // 一项不可用不应阻止“任一满足”中的其他条件生效。
                     LOG.debug("现场条件 {} 暂不可用",rule.type(),ex);
@@ -107,6 +120,10 @@ final class AgentWorldChecks {
     }
 
     static Reading read(MinecraftServer server,Rule rule,JsonObject warehouse) {
+        return read(server,rule,warehouse,null);
+    }
+
+    private static Reading read(MinecraftServer server,Rule rule,JsonObject warehouse,KikoPlayer.IdleState idle) {
         String type=rule.type(),target=rule.target(),id=rule.item();
         if(!id.isEmpty()){
             var key=Identifier.tryParse(id);
@@ -117,13 +134,20 @@ final class AgentWorldChecks {
         switch(type) {
             case "player_online" -> { return Reading.flag(player(server,target)!=null,""); }
             case "inventory" -> {
+                if (kiko==null && idle!=null && needsPlayer(rule))
+                    return new Reading(idle.items().getOrDefault(id,0).doubleValue(),"待命时的背包");
                 ServerPlayer p=target.isBlank() || target.equalsIgnoreCase("Kiko")?kiko:player(server,target);
                 if(p==null || !p.isAlive())return Reading.unknown("背包所属玩家当前不可用");
                 return Reading.of(count(p.getInventory(),id));
             }
             case "equipment" -> {
+                var slot=EquipmentSlot.valueOf(target.toUpperCase(Locale.ROOT));
+                if (kiko==null && idle!=null) {
+                    var actual=idle.equipment().get(slot);
+                    return Reading.flag(actual.equals(id),"待命时装备 "+actual);
+                }
                 if(kiko==null || !kiko.isAlive())return Reading.unknown("麦泽未就绪");
-                var stack=kiko.getItemBySlot(EquipmentSlot.valueOf(target.toUpperCase(Locale.ROOT)));
+                var stack=kiko.getItemBySlot(slot);
                 String actual=stack.isEmpty()?"minecraft:air":item(stack);
                 return Reading.flag(actual.equals(id),actual);
             }
@@ -145,6 +169,12 @@ final class AgentWorldChecks {
         var pos=new BlockPos(rule.x(),rule.y(),rule.z());
         if(COORDINATES.contains(type) && !level.isInWorldBounds(pos))return Reading.unknown("坐标超出世界范围");
         if(type.equals("position")){
+            if (kiko==null && idle!=null) {
+                var point=idle.location();
+                if(!point.dimension().equals(rule.dimension()))return Reading.unknown("麦泽所在维度不同");
+                var at=BlockPos.containing(point.x(),point.y(),point.z());
+                return new Reading(Math.sqrt(at.distSqr(pos)),"待命位置 "+at.toShortString());
+            }
             if(kiko==null || !kiko.isAlive())return Reading.unknown("麦泽未就绪");
             if(kiko.level()!=level)return Reading.unknown("麦泽所在维度不同");
             return new Reading(Math.sqrt(kiko.blockPosition().distSqr(pos)),kiko.blockPosition().toShortString());

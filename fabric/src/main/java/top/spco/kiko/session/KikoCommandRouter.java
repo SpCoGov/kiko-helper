@@ -2,7 +2,6 @@ package top.spco.kiko.session;
 
 import top.spco.kiko.KikoExternalBridge;
 import top.spco.kiko.KikoMessages;
-import top.spco.kiko.KikoPlayer;
 import top.spco.kiko.ai.KikoIntent;
 import top.spco.kiko.ai.KikoIntent.Action;
 import top.spco.kiko.config.KikoAiConfig;
@@ -243,33 +242,36 @@ final class KikoCommandRouter {
     /**
      * 通过实体控制权租约立即执行或排队执行管理员 {@code /kiko goto} 路线。
      */
-    static int adminGotoStops(KikoEntityLease entityLease, CommandSourceStack source, List<KikoNavigator.Stop> stops,
+    static int adminGotoStops(KikoConversations conv, CommandSourceStack source, List<KikoNavigator.Stop> stops,
                               KikoNavigator.Travel travel) {
         var server = source.getServer();
-        var kiko = KikoPlayer.online(server);
-        if (kiko == null || kiko.isDeadOrDying()) {
-            KikoMessages.send(source, KikoMessages.error("麦泽尚未就位。"));
-            return 0;
-        }
-        if (source.getEntity() != null && source.getLevel() != kiko.level()) {
-            KikoMessages.send(source, KikoMessages.error("麦泽当前在 " + kiko.level().dimension().identifier() + "，与你所在维度不同。"));
-            return 0;
-        }
+        var entityLease = conv.entityLease();
         var token = new KikoEntityLease.AdminGotoToken();
         var requesterId = source.getPlayer() != null ? source.getPlayer().getUUID() : null;
         int[] immediateResult = {1};
         int ahead = entityLease.acquireOrEnqueueAdmin(token, () -> {
             Runnable start = () -> {
                 if (!entityLease.isHolding(token)) return;
-                CommandSourceStack liveSource = requesterId == null ? source
-                    : server.getPlayerList().getPlayer(requesterId) instanceof ServerPlayer online
+                var ready = conv.service().requestPlayer(server);
+                if (!ready.isDone()) KikoMessages.send(source, KikoMessages.info("等待麦泽上线后开始寻路。"));
+                ready.whenComplete((ignored, failure) -> {
+                    // 等待权限资料期间允许 /kiko goto stop 或新路线取代当前请求。
+                    if (!entityLease.isHolding(token)) return;
+                    var live = requesterId != null && server.getPlayerList().getPlayer(requesterId) instanceof ServerPlayer online
                         ? online.createCommandSourceStack() : source;
-                try {
-                    immediateResult[0] = KikoNavigator.gotoRouteCommand(liveSource, stops, travel, () -> entityLease.release(token));
-                } catch (RuntimeException err) {
+                    try {
+                        if (failure == null) {
+                            immediateResult[0] = KikoNavigator.gotoRouteCommand(live, stops, travel, () -> entityLease.release(token));
+                            return;
+                        }
+                        KikoMessages.send(live, KikoMessages.error("麦泽上线失败，未开始寻路。"));
+                    } catch (RuntimeException err) {
+                        LOG.error("启动麦泽寻路失败", err);
+                        KikoMessages.send(live, KikoMessages.error("麦泽寻路启动失败。"));
+                    }
+                    immediateResult[0] = 0;
                     entityLease.release(token);
-                    throw err;
-                }
+                });
             };
             if (server.isSameThread()) start.run();
             else server.execute(start);

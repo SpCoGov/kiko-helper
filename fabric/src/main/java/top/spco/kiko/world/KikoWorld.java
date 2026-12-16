@@ -61,6 +61,12 @@ public final class KikoWorld {
         return KikoCarpet.isCarpetFakePlayer(player);
     }
 
+    /** 按服务端玩家类型识别真人。未知类型按真人处理，避免因玩家名称或显示样式误停服。 */
+    public static boolean isRealPlayer(ServerPlayer player) {
+        return !(player instanceof KikoPlayer) && !isCarpetFakePlayer(player)
+            && !(player instanceof net.fabricmc.fabric.api.entity.FakePlayer);
+    }
+
     /**
      * 查询在线玩家的状态详情或完整背包清单。
      */

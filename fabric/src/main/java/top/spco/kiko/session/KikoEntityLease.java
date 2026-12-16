@@ -195,6 +195,11 @@ public final class KikoEntityLease {
         return token != null && currentHolder == token;
     }
 
+    /** 管理员寻路可以独立于对话运行，轮到它之前也要保留实体。 */
+    synchronized boolean inUse() {
+        return currentHolder != null || !waiters.isEmpty();
+    }
+
     public void release(Object token) {
         if (token == null) return;
         Runnable nextAdmin = null;

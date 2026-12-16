@@ -19,9 +19,9 @@ import java.util.List;
 import java.util.Properties;
 
 /**
- * 麦泽服务状态、出生点坐标与 Web 管理面板监听配置（{@code config/kiko/service.toml}）。
+ * 麦泽服务、上下线策略、出生点与 Web 管理面板配置（{@code config/kiko/service.toml}）。
  */
-public record KikoSettings(boolean enabled, Spawn spawn, Web web, EventSubscriptions events) {
+public record KikoSettings(boolean enabled, Spawn spawn, Web web, EventSubscriptions events, boolean taskOnlyOnline) {
     private static final String FILE_NAME = "kiko/service.toml";
     public static final Path PATH = Path.of(FILE_NAME);
     public static final int DEFAULT_WEB_PORT = 9910;
@@ -35,12 +35,31 @@ public record KikoSettings(boolean enabled, Spawn spawn, Web web, EventSubscript
         if (events == null) events = EventSubscriptions.DEFAULT;
     }
 
+    public KikoSettings(boolean enabled, Spawn spawn, Web web, EventSubscriptions events) {
+        this(enabled, spawn, web, events, false);
+    }
+
     public KikoSettings(boolean enabled, Spawn spawn, Web web) {
         this(enabled, spawn, web, EventSubscriptions.DEFAULT);
     }
 
     public KikoSettings(boolean enabled, Spawn spawn) {
         this(enabled, spawn, Web.DEFAULT);
+    }
+
+    /** 修改服务开关时保留管理员配置的上下线方式。 */
+    public KikoSettings withEnabled(boolean value) {
+        return new KikoSettings(value, spawn, web, events, taskOnlyOnline);
+    }
+
+    /** 修改出生点时保留其余服务设置。 */
+    public KikoSettings withSpawn(Spawn point) {
+        return new KikoSettings(enabled, point, web, events, taskOnlyOnline);
+    }
+
+    /** 单独保存世界事件订阅。 */
+    public KikoSettings withEvents(EventSubscriptions subscriptions) {
+        return new KikoSettings(enabled, spawn, web, subscriptions, taskOnlyOnline);
     }
 
     /**
@@ -95,6 +114,8 @@ public record KikoSettings(boolean enabled, Spawn spawn, Web web, EventSubscript
         var builder = new ForgeConfigSpec.Builder();
         builder.comment("设为 true 时自动启用 Kiko。网页保存和 /kiko start、/kiko stop 都会更新此项。")
             .define("enabled", false);
+        builder.comment("设为 true 时，仅在任务执行期间让麦泽实体上线。空闲时服务仍能接收消息和调度任务。")
+            .define("task_only_online", false);
         builder.comment("麦泽本体受到实体攻击并实际受伤时通知麦泽。可用 /kiko events attack on|off 修改。")
             .define("event_attack", EventSubscriptions.DEFAULT.attack());
         builder.comment("饥饿度通知模式。any 每次下降，below 降至阈值以下，off 关闭。")
@@ -186,7 +207,8 @@ public record KikoSettings(boolean enabled, Spawn spawn, Web web, EventSubscript
             values.getOrElse("event_hunger", defaults.hunger()),
             integer(values, "event_hunger_threshold", defaults.threshold()),
             disabledTools(values, "event_attack_disabled_tools"), disabledTools(values, "event_hunger_disabled_tools"));
-        return new KikoSettings(enabled, spawn, new Web(webEnabled, webHost, webPort, webToken), events);
+        return new KikoSettings(enabled, spawn, new Web(webEnabled, webHost, webPort, webToken), events,
+            values.getOrElse("task_only_online", false));
     }
 
     public void save() throws IOException {
@@ -207,6 +229,7 @@ public record KikoSettings(boolean enabled, Spawn spawn, Web web, EventSubscript
 
     public void writeValues(CommentedConfig values) {
         values.set("enabled", enabled);
+        values.set("task_only_online", taskOnlyOnline);
         values.set("event_attack", events.attack());
         values.set("event_hunger", events.hunger());
         values.set("event_hunger_threshold", events.threshold());
