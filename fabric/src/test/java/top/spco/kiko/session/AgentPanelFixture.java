@@ -16,9 +16,10 @@ public final class AgentPanelFixture {
     private static void run(Path dir) throws Exception {
         var login=UUID.randomUUID().toString();
         var clock=new java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis());
+        var ticks=new java.util.concurrent.atomic.AtomicLong(12345);
         var path=dir.resolve("kiko-chats.sqlite3");
         try(var history=new KikoHistory(path);
-            var data=new AgentStore(dir.resolve("kiko-agent.sqlite3"),clock::get);
+            var data=new AgentStore(dir.resolve("kiko-agent.sqlite3"),clock::get,ticks::get);
             var web=new KikoWebServer("127.0.0.1",0,new KikoWebServer.Backend(){
                 private volatile KikoSettings service = new KikoSettings(true, null);
                 public KikoSettings serviceSettings(){return service;}
@@ -60,6 +61,7 @@ public final class AgentPanelFixture {
                     """.formatted(width)).getAsJsonObject());
             }
             clock.addAndGet(2000);
+            ticks.addAndGet(21);
             System.out.println("READY "+web.address().getPort()+" "+login);
             System.out.flush();
             System.in.read();

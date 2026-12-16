@@ -64,8 +64,8 @@ final class AgentTaskEditor {
      * @throws IllegalArgumentException 间隔超出时间上限、为负数或介于一至五十九秒
      */
     private static long repeat(JsonObject p) {
-        long seconds = delay(p, "repeat_seconds") / 1000;
-        require(seconds == 0 || seconds >= 60, "重复间隔至少为 60 秒，0 表示单次任务。");
+        long seconds = delaySeconds(p, "repeat_seconds");
+        require(seconds == 0 || seconds >= 60, "重复间隔至少为 60 游戏秒，0 表示单次任务。");
         return seconds;
     }
 
@@ -119,8 +119,8 @@ final class AgentTaskEditor {
             owner, str(p, "title"), str(p, "goal"), str(p, "acceptance"), timer.start(), timer.frequency());
         if (!duplicate.isEmpty()) throw new Conflict("已有相同的未结束任务 #" + num(duplicate.get(0).getAsJsonObject(), "id") + "，请先查看。");
         String name = owner.equals(SELF) ? "Kiko" : owner.equals(actor.id()) ? actor.name() : owner;
-        long wait = delay(p, "seconds");
-        long wake = wait > 0 ? db.now() + wait : timer.next(db.now());
+        long wait = delaySeconds(p, "seconds");
+        var wake = wait > 0 ? AgentWake.after(db.tick(), wait) : new AgentWake(timer.next(db.now()), 0);
         var state = initial(flag(p, "paused"), wake);
         long id = states.create(owner, name, actor.chat(), details(p), state, wake, timer, repeat(p));
         steps(id, p);
@@ -301,8 +301,8 @@ final class AgentTaskEditor {
     private static final class Draft {
         /** 当前拟写入的状态，依赖检查和人工核实可能继续调整它。 */
         AgentTaskState next;
-        /** 拟设置的 Unix 毫秒唤醒时间，零表示不设置定时唤醒。 */
-        long wake;
+        /** 拟设置的唤醒计划。 */
+        AgentWake wake;
         /** 记录到历史及任务行的变更说明。 */
         String reason;
         /** 是否需要人工核实后才能继续提交任务。 */
@@ -320,7 +320,7 @@ final class AgentTaskEditor {
          */
         Draft(JsonObject old, String reason) {
             next = of(old);
-            wake = num(old, "wake");
+            wake = AgentWake.from(old);
             this.reason = reason;
             checked = num(old, "checked") != 0;
             suspended = saved(old);
@@ -351,17 +351,18 @@ final class AgentTaskEditor {
             }
             case "cancel" -> {
                 draft.next = CANCELLED;
-                draft.wake = 0;
+                draft.wake = AgentWake.NONE;
             }
             case "wake", "reschedule" -> {
                 require(draft.next == WAITING && !draft.checked, "只能调整正在等待的计时器。");
                 if (action.equals("wake")) {
                     draft.next = QUEUED;
                     draft.reason = "已手动唤醒。";
-                    draft.wake = 0;
+                    draft.wake = AgentWake.NONE;
                 } else {
-                    draft.wake = AgentSchedule.wake(p, db.now());
-                    draft.reason = "下次唤醒时间改为 " + AgentSchedule.show(draft.wake);
+                    draft.wake = AgentSchedule.wake(p, db.now(), db.tick());
+                    draft.reason = draft.wake.tick() > 0 ? "已改为等待 " + num(p, "seconds") + " 游戏秒。"
+                        : "下次唤醒时间改为 " + AgentSchedule.show(draft.wake.millis());
                 }
             }
             case "resume", "retry" -> {
@@ -370,8 +371,8 @@ final class AgentTaskEditor {
                     "请先核实未确认的操作，再注明核实结果并确认重试。");
                 draft.checked = false;
                 draft.suspended = null;
-                draft.next = afterPause(old, db.now());
-                if (draft.next != WAITING) draft.wake = 0;
+                draft.next = afterPause(old, db.now(), db.tick());
+                if (draft.next != WAITING) draft.wake = AgentWake.NONE;
             }
             case "review" -> {
                 draft.next = REVIEW;
@@ -415,7 +416,7 @@ final class AgentTaskEditor {
     private void edit(Actor actor, JsonObject old, JsonObject p, Draft draft) throws SQLException {
         long id = num(old, "id");
         var timer = p.has("start_at") || p.has("schedule") ? AgentSchedule.parse(p) : AgentSchedule.from(old);
-        draft.wake = editedWake(old, timer, delay(p, "seconds"), db.now());
+        draft.wake = editedWake(old, timer, delaySeconds(p, "seconds"), db.now(), db.tick());
         draft.next = initial(flag(p, "paused"), draft.wake);
         long repeat = p.has("repeat_seconds") ? repeat(p) : num(old, "repeat_seconds");
         require(timer.frequency().equals("once") || repeat == 0, "不能设置两种重复方式。");
@@ -497,8 +498,8 @@ final class AgentTaskEditor {
         boolean verifying = prior == VERIFYING && progress.verifying(id);
         if (prior == VERIFYING && !verifying) draft.suspended = null;
         if (prior == WAITING_CONDITION || (!changed && verifying)
-            || (prior == WAITING && draft.wake == 0)) {
-            require(draft.wake == 0, "请先结束当前等待或验收，再改成定时启动。");
+            || (prior == WAITING && !draft.wake.scheduled())) {
+            require(!draft.wake.scheduled(), "请先结束当前等待或验收，再改成定时启动。");
             draft.suspended = draft.next.suspended() ? prior : null;
             if (!draft.next.suspended()) draft.next = prior;
         }

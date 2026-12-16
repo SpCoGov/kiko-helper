@@ -3,6 +3,7 @@ package top.spco.kiko.session;
 import java.sql.SQLException;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import static top.spco.kiko.session.AgentStore.str;
 
@@ -92,7 +93,7 @@ final class AgentSchema {
             };
             if (!existing.contains(name)) addTextColumn(db, name, initial);
         }
-        for (String name : List.of("parent", "root_id", "depth", "retired", "deadline", "probe_after", "probed_at",
+        for (String name : List.of("parent", "root_id", "depth", "retired", "probed_at",
                 "retries", "retry_limit", "retry_seconds", "replans")) {
             int initial = switch (name) {
                 case "retry_limit" -> 2;
@@ -111,7 +112,38 @@ final class AgentSchema {
             };
             if (!existing.contains(name)) addTextColumn(db, name, initial);
         }
-        db.change("CREATE INDEX IF NOT EXISTS agent_probe_queue ON tasks(state,probe_after)");
+        if (!existing.contains("wake_tick")) migrateTimers(db, existing);
+        db.change("CREATE INDEX IF NOT EXISTS agent_tick_queue ON tasks(state,wake_tick) WHERE wake_tick>0");
+        db.change("CREATE INDEX IF NOT EXISTS agent_probe_queue ON tasks(state,probe_after_tick)");
+        db.change("CREATE INDEX IF NOT EXISTS agent_deadlines ON tasks(state,deadline_tick) WHERE deadline_tick>0");
+    }
+
+    /**
+     * 将旧库剩余的现实毫秒向上取整为游戏刻。旧版只有日历锚点能明确标识定时启动，
+     * 无锚点的唤醒按剩余时长转换。列变更和数据换算与启动恢复一起提交，重开不会重复折算。
+     *
+     * @param db 当前存档连接
+     * @param existing 升级前的任务字段
+     * @throws SQLException 新增字段或换算旧记录失败
+     */
+    private static void migrateTimers(AgentDatabase db, Set<String> existing) throws SQLException {
+        long now = db.now(), tick = db.tick();
+        int ms = 1000 / GameTicks.PER_SECOND;
+        db.change("ALTER TABLE tasks ADD COLUMN wake_tick INTEGER NOT NULL DEFAULT 0");
+        db.change("""
+            UPDATE tasks SET wake_tick=max(1, ? + max(0,(wake - ? + ? - 1) / ?)), wake=0
+            WHERE wake>0 AND start_at=''
+            """, tick, now, ms, ms);
+        for (String name : List.of("deadline", "probe_after")) {
+            String target = name + "_tick";
+            if (existing.contains(name)) {
+                db.change("ALTER TABLE tasks RENAME COLUMN " + name + " TO " + target);
+                db.change("UPDATE tasks SET " + target + "=max(1, ? + max(0,(" + target
+                    + " - ? + ? - 1) / ?)) WHERE " + target + ">0", tick, now, ms, ms);
+            } else {
+                db.change("ALTER TABLE tasks ADD COLUMN " + target + " INTEGER NOT NULL DEFAULT 0");
+            }
+        }
     }
 
     /**

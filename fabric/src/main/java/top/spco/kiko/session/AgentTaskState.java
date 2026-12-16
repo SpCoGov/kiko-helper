@@ -174,7 +174,7 @@ enum AgentTaskState {
         var current = of(task);
         var prior = current.suspended() ? saved(task) : current;
         if (prior == WAITING || prior == WAITING_CONDITION || prior == VERIFYING) return prior;
-        return num(task, "wake") > 0 ? WAITING : null;
+        return AgentWake.from(task).scheduled() ? WAITING : null;
     }
 
     /**
@@ -194,12 +194,12 @@ enum AgentTaskState {
      *
      * @param task 恢复前的任务行
      * @param now 当前 Unix 毫秒时间戳
+     * @param tick 当前累计游戏刻
      * @return 应用前置依赖和重试规则前的目标状态
      */
-    static AgentTaskState afterPause(JsonObject task, long now) {
+    static AgentTaskState afterPause(JsonObject task, long now, long tick) {
         var prior = hold(task);
-        long wake = num(task, "wake");
-        if (prior == WAITING && wake > 0 && wake <= now) return QUEUED;
+        if (prior == WAITING && AgentWake.from(task).due(now, tick)) return QUEUED;
         return prior == null ? QUEUED : prior;
     }
 
@@ -207,11 +207,11 @@ enum AgentTaskState {
      * 为新任务或编辑后的任务选择基础状态，人工暂停优先于定时等待。
      *
      * @param paused 是否请求暂停
-     * @param wake 唤醒时间的 Unix 毫秒时间戳，零表示未设定时唤醒
+     * @param wake 唤醒计划
      * @return 暂停、时间等待或排队状态
      */
-    static AgentTaskState initial(boolean paused, long wake) {
-        return paused ? PAUSED : wake > 0 ? WAITING : QUEUED;
+    static AgentTaskState initial(boolean paused, AgentWake wake) {
+        return paused ? PAUSED : wake.scheduled() ? WAITING : QUEUED;
     }
 
     /**
@@ -219,14 +219,16 @@ enum AgentTaskState {
      *
      * @param task 编辑前的任务行
      * @param schedule 编辑后的日历计划
-     * @param delayMillis 新延迟毫秒数，零表示未指定
+     * @param seconds 新延迟游戏秒数，零表示未指定
      * @param now 当前 Unix 毫秒时间戳
-     * @return 唤醒时间戳，未安排定时唤醒时为零
+     * @param tick 当前累计游戏刻
+     * @return 编辑后应保存的唤醒计划
      */
-    static long editedWake(JsonObject task, AgentSchedule schedule, long delayMillis, long now) {
-        if (delayMillis > 0) return now + delayMillis;
-        if (!schedule.start().isEmpty() && !schedule.equals(AgentSchedule.from(task))) return schedule.next(now);
-        return num(task, "wake");
+    static AgentWake editedWake(JsonObject task, AgentSchedule schedule, long seconds, long now, long tick) {
+        if (seconds > 0) return AgentWake.after(tick, seconds);
+        if (!schedule.start().isEmpty() && !schedule.equals(AgentSchedule.from(task)))
+            return new AgentWake(schedule.next(now), 0);
+        return AgentWake.from(task);
     }
 
     /**
@@ -244,11 +246,12 @@ enum AgentTaskState {
      *
      * @param task 本轮完成前的任务行
      * @param now 本轮交付的 Unix 毫秒时间戳
-     * @return 下一轮的 Unix 毫秒时间戳，单次任务返回零
+     * @param tick 本轮交付时的累计游戏刻
+     * @return 下一轮的唤醒计划，单次任务返回 {@link AgentWake#NONE}
      */
-    static long nextCycle(JsonObject task, long now) {
-        if (!recurring(task)) return 0;
+    static AgentWake nextCycle(JsonObject task, long now, long tick) {
+        if (!recurring(task)) return AgentWake.NONE;
         long interval = num(task, "repeat_seconds");
-        return interval > 0 ? now + interval * 1000 : AgentSchedule.from(task).next(now);
+        return interval > 0 ? AgentWake.after(tick, interval) : new AgentWake(AgentSchedule.from(task).next(now), 0);
     }
 }

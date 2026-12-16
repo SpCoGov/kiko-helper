@@ -63,7 +63,7 @@ tasks.register('agentJavadoc', Javadoc) {
     def components = [
         'AgentStore', 'AgentDatabase', 'AgentSchema', 'AgentQueries', 'AgentMemories',
         'AgentReservations', 'AgentContinuations', 'AgentQueue', 'AgentFlow', 'AgentProgress',
-        'AgentTaskEditor', 'AgentTaskState', 'AgentTaskTransitions', 'AgentPlans', 'AgentPlanDiff'
+        'AgentTaskEditor', 'AgentTaskState', 'AgentTaskTransitions', 'AgentPlans', 'AgentPlanDiff', 'AgentWake', 'GameTicks'
     ]
     source = sourceSets.main.allJava.matching {
         include components.collect { "top/spco/kiko/session/${it}.java" }

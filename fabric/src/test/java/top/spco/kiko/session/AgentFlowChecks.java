@@ -51,10 +51,11 @@ final class AgentFlowChecks {
         return evaluate(probe.rules(),List.of(value<0?Reading.unknown("未加载"):Reading.of(value)),probe.mode());
     }
     static void check(Path root) throws Exception {
+        var ticks=new AtomicLong(10);
         var now=new AtomicLong(1760000000000L);
         var file=root.resolve("flow.sqlite3");
         long stock,transport,deliver;
-        try(var db=new AgentStore(file,now::get)){
+        try(var db=new AgentStore(file,now::get,ticks::get)){
             db.call(OWNER,"create",json(BASE));
             var args=plan(db,1);
             denied(()->db.call(OTHER,"plan",args));
@@ -101,7 +102,7 @@ final class AgentFlowChecks {
             assert db.eligible().isEmpty() && str(task(db,1),"state").equals("verifying");
             assert db.call(OWNER,"memories",json("{\"scope\":\"self\"}")).getAsJsonArray("items").isEmpty();
         }
-        try(var db=new AgentStore(file,now::get)){
+        try(var db=new AgentStore(file,now::get,ticks::get)){
             var inspect=db.dueProbes().getFirst();
             var readout=read(inspect,384);
             assert readout.observations().get(0).getAsJsonObject().get("remaining").getAsDouble()==256;
@@ -110,7 +111,7 @@ final class AgentFlowChecks {
             assert num(task(db,1),"retries")==1;
             db.sampled(inspect,read(inspect,640));
             assert !str(task(db,1),"state").equals("completed");
-            now.addAndGet(5000);
+            ticks.addAndGet(100);
             var retry=db.dueProbes().getFirst();
             db.sampled(retry,read(retry,640));
             assert str(task(db,1),"state").equals("completed") && db.eligible().isEmpty();
@@ -142,7 +143,8 @@ final class AgentFlowChecks {
     }
 
     private static void manualResolution(Path file,AtomicLong now) throws Exception {
-        try(var db=new AgentStore(file,now::get)){
+        var ticks=new AtomicLong(10);
+        try(var db=new AgentStore(file,now::get,ticks::get)){
             db.call(OWNER,"create",json(BASE));
             var group=db.call(OWNER,"plan",plan(db,1));
             long stock=child(group,"stock"),travel=child(group,"transport"),deliver=child(group,"deliver");
@@ -199,12 +201,13 @@ final class AgentFlowChecks {
     }
 
     private static void conditions(Path file,AtomicLong now) throws Exception {
+        var ticks=new AtomicLong(10);
         var wait=json("""
             {"progress":"到货时继续","wait_mode":"all","timeout_seconds":60,"conditions":[
               {"type":"inventory","item":"glass","op":"gt","value":10},
               {"type":"player_online","target":"Steve"}]}
             """);
-        try(var db=new AgentStore(file,now::get)){
+        try(var db=new AgentStore(file,now::get,ticks::get)){
             var entry=db.suspend(OWNER,null,"发货", "wait_until",wait);
             assert str(entry,"state").equals("waiting_condition") && db.eligible().isEmpty();
             var check=db.dueProbes().getFirst();
@@ -214,13 +217,13 @@ final class AgentFlowChecks {
             db.sampled(check,incomplete);
             assert db.dueProbes().isEmpty() && db.eligible().isEmpty();
             db.call(OWNER,"pause",request(db,1));
-            now.addAndGet(2000);
+            ticks.addAndGet(40);
             assert db.dueProbes().isEmpty();
             db.call(OWNER,"resume",request(db,1));
             db.sampled(check,evaluate(check.rules(),List.of(Reading.of(11),Reading.of(1)),"all"));
             assert db.eligible().isEmpty() && db.dueProbes().size()==1;
         }
-        try(var db=new AgentStore(file,now::get)){
+        try(var db=new AgentStore(file,now::get,ticks::get)){
             var pending=db.dueProbes().getFirst();
             var pass=evaluate(pending.rules(),List.of(Reading.of(11),Reading.of(1)),"all");
             db.sampled(pending,pass);db.sampled(pending,pass);
@@ -229,6 +232,7 @@ final class AgentFlowChecks {
             assert db.continuation(r).contains("Steve");
             db.suspend(OWNER,r,"","wait_until",wait);
             now.addAndGet(61000);
+            ticks.addAndGet(1200);
             var late=db.dueProbes().getFirst();
             db.sampled(late,pass);
             assert str(task(db,1),"state").equals("review") && db.eligible().isEmpty();
@@ -240,7 +244,8 @@ final class AgentFlowChecks {
     }
 
     private static void retries(Path file,AtomicLong now) throws Exception {
-        try(var db=new AgentStore(file,now::get)){
+        var ticks=new AtomicLong(10);
+        try(var db=new AgentStore(file,now::get,ticks::get)){
             db.call(OWNER,"create",json(BASE));
             var claim=start(db,1);
             db.finish(claim,"completed","已提交",0,0);
@@ -249,9 +254,12 @@ final class AgentFlowChecks {
                 db.sampled(probe,read(probe,-1));
                 assert db.eligible().isEmpty();
                 if(i<2){
-                    long delay=5000L<<i;
-                    assert num(task(db,1),"probe_after")==now.get()+delay;
-                    now.addAndGet(delay);
+                    long delay=100L<<i;
+                    assert num(task(db,1),"probe_after_tick")==ticks.get()+delay;
+                    now.addAndGet(60000);
+                    ticks.addAndGet(delay-1);
+                    assert db.dueProbes().isEmpty();
+                    ticks.incrementAndGet();
                 }
             }
             assert str(task(db,1),"state").equals("review");
@@ -272,7 +280,7 @@ final class AgentFlowChecks {
             assert str(db.call(OWNER,"complete",manual),"state").equals("verifying");
             var probe=db.dueProbes().getFirst();
             db.sampled(probe,read(probe,100));
-            now.addAndGet(5000);
+            ticks.addAndGet(100);
             var second=db.dueProbes().getFirst();
             db.sampled(second,read(second,200));
             assert db.eligible().size()==1 && db.dueProbes().isEmpty();
@@ -284,13 +292,16 @@ final class AgentFlowChecks {
         }
     }
     private static void branches(Path file,AtomicLong now) throws Exception {
-        try(var db=new AgentStore(file,now::get)){
+        var ticks=new AtomicLong(10);
+        try(var db=new AgentStore(file,now::get,ticks::get)){
             var begin=json(BASE);
             begin.add("nodes",json(PLAN).get("nodes"));
             begin.addProperty("seconds",10);
             db.call(OWNER,"create",begin);
             assert db.eligible().isEmpty();
-            now.addAndGet(10000);
+            ticks.addAndGet(199);
+            assert db.eligible().isEmpty();
+            ticks.incrementAndGet();
             assert db.eligible().size()==2;
             long sub=child(task(db,1),"stock");
             var plan=db.call(OWNER,"plan",plan(db,sub));

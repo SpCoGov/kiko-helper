@@ -33,13 +33,16 @@ final class AgentQueue {
          )))
         """;
 
-    /** 领取条件。调用方绑定当前毫秒时间戳，尚有子任务的定时父任务到期后先由计划组件推进。 */
+    /** 到期条件。依次绑定当前 Unix 毫秒时间戳和当前游戏刻。 */
+    static final String DUE = "((wake>0 AND wake<=?) OR (wake_tick>0 AND wake_tick<=?))";
+
+    /** 领取条件。尚有子任务的定时父任务到期后先由计划组件推进。 */
     static final String READY = """
-        checked=0 AND (state='queued' OR (state='waiting' AND wake>0 AND wake<=?
+        checked=0 AND (state='queued' OR (state='waiting' AND %s
             AND (replan_reason!='' OR NOT EXISTS (
                 SELECT 1 FROM tasks c WHERE c.parent=tasks.id AND c.retired=0 AND c.state!='completed'
             )))) AND
-        """ + UNLOCKED;
+        """.formatted(DUE) + UNLOCKED;
 
     /** 只选择调度和领取所需字段的基础查询，不包含令牌或用户输入的完整目标。 */
     private static final String CANDIDATES = """
@@ -94,7 +97,7 @@ final class AgentQueue {
               OR (kind!='chat' AND (offline=1 OR owner IN (SELECT value FROM json_each(?)))))
             AND id!=? AND (owner!=? OR (root_id>0 AND root_id=?))
             ORDER BY priority DESC,(owner=?),last_run,id LIMIT 1
-            """, db.now(), JSON.toJson(audience.chats), JSON.toJson(independent),
+            """, db.now(), db.tick(), JSON.toJson(audience.chats), JSON.toJson(independent),
             audience.activeTask, audience.activeOwner, audience.activeRoot, audience.lastOwner);
         return rows.isEmpty() ? null : rows.get(0).getAsJsonObject();
     }
@@ -107,7 +110,7 @@ final class AgentQueue {
      * @throws SQLException 读取候选队列失败
      */
     static JsonArray head(AgentDatabase db) throws SQLException {
-        return db.rows(CANDIDATES + " AND state IN ('queued','waiting') ORDER BY priority DESC,last_run,id LIMIT 32", db.now());
+        return db.rows(CANDIDATES + " AND state IN ('queued','waiting') ORDER BY priority DESC,last_run,id LIMIT 32", db.now(), db.tick());
     }
 
     /**
@@ -118,7 +121,25 @@ final class AgentQueue {
      * @throws SQLException 检查队列失败
      */
     static boolean pending(AgentDatabase db) throws SQLException {
-        return !db.rows("SELECT 1 FROM tasks WHERE " + READY + " LIMIT 1", db.now()).isEmpty();
+        return !db.rows("SELECT 1 FROM tasks WHERE " + READY + " LIMIT 1", db.now(), db.tick()).isEmpty();
+    }
+
+    /**
+     * 查找下次需要提前调度的游戏刻，避免用每刻读库来换取倒计时精度。
+     * 已到期但暂不可执行的工作由常规轮询处理。
+     * @param db 当前存档连接
+     * @return 最近的未来游戏刻，没有时返回 {@link Long#MAX_VALUE}
+     * @throws SQLException 查询定时任务或复查时间失败
+     */
+    static long nextTick(AgentDatabase db) throws SQLException {
+        var row = db.one("""
+            SELECT min(target) AS next_tick FROM (
+              SELECT min(wake_tick) AS target FROM tasks WHERE state='waiting' AND wake_tick>0 AND wake_tick>?1
+              UNION ALL SELECT min(deadline_tick) FROM tasks WHERE state='waiting_condition' AND deadline_tick>0 AND deadline_tick>?1
+              UNION ALL SELECT min(probe_after_tick) FROM tasks WHERE state IN ('waiting_condition','verifying') AND probe_after_tick>?1
+            )
+            """, db.tick());
+        return row.has("next_tick") ? AgentStore.num(row, "next_tick") : Long.MAX_VALUE;
     }
 
     /**
@@ -130,9 +151,12 @@ final class AgentQueue {
      */
     static String waitingStatus(AgentDatabase db) throws SQLException {
         String gate = " AND " + AgentQueue.UNLOCKED;
-        long next = AgentStore.num(db.one("SELECT coalesce(min(wake),0) wake FROM tasks WHERE state='waiting' AND wake>0" + gate), "wake");
         if (!db.rows("SELECT 1 FROM tasks WHERE state='verifying'" + gate + " LIMIT 1").isEmpty()) return "正在核对验收条件";
         if (!db.rows("SELECT 1 FROM tasks WHERE state='waiting_condition'" + gate + " LIMIT 1").isEmpty()) return "等待现场条件满足";
+        var times = db.one("SELECT min(nullif(wake,0)) AS wake,min(nullif(wake_tick,0)) AS wake_tick FROM tasks WHERE state='waiting'" + gate);
+        long next = AgentStore.num(times, "wake"), tick = AgentStore.num(times, "wake_tick");
+        if (tick > 0) return "唤醒 · " + GameTicks.remaining(tick, db.tick())
+            + (next > 0 ? " · 日历 " + AgentSchedule.show(next) : "");
         if (next > 0) return "下次唤醒 · " + AgentSchedule.show(next);
         return db.rows("SELECT 1 FROM tasks WHERE state='waiting_user' LIMIT 1").isEmpty() ? "等待新任务" : "等待用户回答";
     }

@@ -21,6 +21,7 @@ public final class AgentStoreChecks {
         AgentFlowChecks.check(root);
         var file=root.resolve("agent-checks.sqlite3");
         var now=new AtomicLong(1740000000000L);
+        var ticks=new AtomicLong();
         var a=new Actor("a","小林",11,1,false);
         var b=new Actor("b","小周",12,2,false);
         var again=new Actor("a","小林",13,3,false);
@@ -34,7 +35,7 @@ public final class AgentStoreChecks {
         var m=json("""
             {"scope":"user","topic":"家","content":"北仓","owner":"b"}
             """);
-        try(var store=new AgentStore(file,now::get)){
+        try(var store=new AgentStore(file,now::get,ticks::get)){
             var mine=store.call(a,"remember",m);
             assert str(mine,"owner").equals("a");
             assert store.recall(again,"回家").contains("北仓");
@@ -94,6 +95,8 @@ public final class AgentStoreChecks {
             store.finish(two,"waiting","还差 256",1,60);
             assert store.eligible().isEmpty();
             now.addAndGet(61000);
+            assert store.eligible().isEmpty();
+            ticks.addAndGet(1200);
             assert store.eligible().size()==1;
             var run=store.claim(2,3);
             assert run!=null;
@@ -103,7 +106,7 @@ public final class AgentStoreChecks {
             store.call(a,"create",draft);
             assert store.claim(3,1)!=null;
         }
-        try(var store=new AgentStore(file,now::get)){
+        try(var store=new AgentStore(file,now::get,ticks::get)){
             assert str(store.call(a,"task",first),"state").equals("paused");
             assert store.eligible().size()==1;
             var t=store.call(b,"task",json("{\"id\":2}"));
@@ -128,7 +131,7 @@ public final class AgentStoreChecks {
             var cycle=store.claim(3,5);
             store.finish(cycle,"completed","已复查",1,0);
             assert store.eligible().isEmpty();
-            now.addAndGet(60000);
+            ticks.addAndGet(1200);
             assert store.eligible().size()==1;
         }
         try(var tools=new KikoTools(root.resolve("agent-tools.sqlite3"),AI,(name,args)->new JsonObject(),true,null)){

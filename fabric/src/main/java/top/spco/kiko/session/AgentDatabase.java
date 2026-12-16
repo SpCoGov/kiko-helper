@@ -30,18 +30,22 @@ final class AgentDatabase implements AutoCloseable {
 
     /** 开启 WAL 和外键检查的存档连接，由本对象负责关闭。 */
     private final Connection connection;
-    /** 供调度、租约和历史记录共用的时钟。 */
+    /** 供日历、租约和历史记录共用的现实时间。 */
     private final LongSupplier clock;
+    /** 服务端主线程发布的存档累计游戏刻。 */
+    private final LongSupplier gameClock;
 
     /**
      * 打开任务库并设置两秒忙等待、预写日志和外键检查。初始化失败时关闭连接。
      *
      * @param path 当前世界的 SQLite 任务库文件路径
      * @param clock 提供 Unix 毫秒时间戳的时钟
+     * @param gameClock 提供当前累计游戏刻的时钟
      * @throws SQLException 连接或配置 SQLite 失败
      */
-    AgentDatabase(Path path, LongSupplier clock) throws SQLException {
+    AgentDatabase(Path path, LongSupplier clock, LongSupplier gameClock) throws SQLException {
         this.clock = clock;
+        this.gameClock = gameClock;
         connection = new JDBC().connect("jdbc:sqlite:" + path.toAbsolutePath(), new Properties());
         try (var s = connection.createStatement()) {
             s.execute("PRAGMA busy_timeout=2000");
@@ -120,6 +124,14 @@ final class AgentDatabase implements AutoCloseable {
      */
     long now() {
         return clock.getAsLong();
+    }
+
+    /**
+     * 读取最近的游戏刻，停服、空服暂停和冻结期间游戏刻停止增长。
+     * @return 主世界累计游戏刻
+     */
+    long tick() {
+        return gameClock.getAsLong();
     }
 
     /**

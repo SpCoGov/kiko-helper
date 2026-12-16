@@ -7,7 +7,7 @@ import java.util.Set;
 
 import static top.spco.kiko.session.AgentStore.*;
 
-/** 以服务器当地时间解释输入，持久化原始日历锚点和时区。等待时刻用 UTC 毫秒比较。 */
+/** 日期按服务器当地时间解释，保留日历锚点和时区。相对时长按主世界累计游戏刻计算。 */
 public record AgentSchedule(String start, String frequency, String zone) {
     private static final DateTimeFormatter DISPLAY = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final Set<String> FREQUENCIES = Set.of("once","daily","weekdays","weekly");
@@ -78,13 +78,12 @@ public record AgentSchedule(String start, String frequency, String zone) {
         p.addProperty("seconds",Long.parseLong(value.group(1))*factor);
     }
 
-    static long wake(JsonObject args,long now) {
-        long seconds=num(args,"seconds");
-        if(seconds<0 || seconds>315360000)throw new IllegalArgumentException("等待秒数应为 0 至 315360000。");
+    static AgentWake wake(JsonObject args,long now,long tick) {
+        long seconds=delaySeconds(args,"seconds");
         var timer=parse(args);
         if(!timer.frequency.equals("once"))throw new IllegalArgumentException("等待只能设置一次唤醒。");
-        long at=seconds>0 ? now+seconds*1000 : timer.next(now);
-        if(at==0)throw new IllegalArgumentException("请指定等待秒数或未来的唤醒时间。");
+        var at=seconds>0 ? AgentWake.after(tick,seconds) : new AgentWake(timer.next(now),0);
+        if(!at.scheduled())throw new IllegalArgumentException("请指定等待秒数或未来的唤醒时间。");
         return at;
     }
 }

@@ -102,7 +102,7 @@ public final class KikoWebAdminChecks {
         String staticSecret = "admin-panel-secret-key-9999";
         var liveTimings = new KikoTelemetry("main");
         long[] liveTimingTurn = {0};
-        var agent = new top.spco.kiko.session.AgentStore(dir.resolve("agent-web.sqlite3"));
+        var agent = new top.spco.kiko.session.AgentStore(dir.resolve("agent-web.sqlite3"), () -> 100);
         var backend = new KikoWebServer.Backend() {
             @Override public top.spco.kiko.session.AgentStore agentStore() { return agent; }
             private volatile KikoSettings settings = new KikoSettings(true, null,
@@ -215,6 +215,8 @@ public final class KikoWebAdminChecks {
                 {"action":"reschedule","id":2,"version":1,"seconds":300}
                 """)).build(),HttpResponse.BodyHandlers.ofString());
             assert changed.statusCode()==200 && json(changed.body()).get("schedule").getAsString().equals("daily");
+            assert json(changed.body()).get("wake_tick").getAsLong()==6100 && json(changed.body()).get("wake").getAsLong()==0;
+            assert json(timers.body()).get("game_tick").getAsLong()==100;
             var policy=http.send(board.POST(HttpRequest.BodyPublishers.ofString("""
                 {"action":"criteria","id":1,"version":2,"retry_limit":3,"retry_seconds":5,
                  "checks":[{"type":"container","x":1,"y":64,"z":2,"item":"glass","value":640}]}
@@ -224,7 +226,7 @@ public final class KikoWebAdminChecks {
                 {"action":"condition","id":1,"version":3,"conditions":[{"type":"player_online","target":"Steve"}],
                  "timeout_seconds":60,"wait_mode":"any"}
                 """)).build(),HttpResponse.BodyHandlers.ofString());
-            assert condition.statusCode()==200 && json(condition.body()).get("deadline").getAsLong()>System.currentTimeMillis();
+            assert condition.statusCode()==200 && json(condition.body()).get("deadline_tick").getAsLong()==1300;
             var plan=board.POST(HttpRequest.BodyPublishers.ofString("""
                 {"action":"plan","id":1,"version":4,"nodes":[
                   {"key":"stock","title":"查库存","goal":"查玻璃","acceptance":"给出读数"},

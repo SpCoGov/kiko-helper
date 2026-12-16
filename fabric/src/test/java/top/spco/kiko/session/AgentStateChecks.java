@@ -10,6 +10,7 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static top.spco.kiko.session.AgentStore.*;
 import static top.spco.kiko.session.AgentTaskState.*;
@@ -28,6 +29,8 @@ public final class AgentStateChecks {
             new KikoChecks.Suite("执行权与物资预留回滚", () -> runRollback(root.resolve("run-atomic.db"))),
             new KikoChecks.Suite("父任务恢复与快照版本", () -> resumeParent(root.resolve("parent-state.db"))),
             new KikoChecks.Suite("重启恢复失败后重试", () -> restart(root.resolve("restart-atomic.db"))),
+            new KikoChecks.Suite("游戏刻、现实日历与停服恢复", () -> gameTimers(root.resolve("agent-ticks.db"))),
+            new KikoChecks.Suite("旧版等待与超时迁移", () -> timerMigration(root.resolve("agent-timer-upgrade.db"))),
             new KikoChecks.Suite("旧库增量升级与二次打开", () -> migration(root.resolve("agent-legacy.db")))
         );
     }
@@ -96,7 +99,7 @@ public final class AgentStateChecks {
     }
 
     private static void answerRollback(Path file) throws Exception {
-        try (var store = new AgentStore(file, () -> START)) {
+        try (var store = new AgentStore(file, () -> START, () -> 500)) {
             var waiting = store.suspend(OWNER, null, "安排送货", true, args("""
                 progress:'等候目的地',questions:[{mode:'text',question:'交货地点',options:[]}]
                 """));
@@ -126,7 +129,7 @@ public final class AgentStateChecks {
     }
 
     private static void runRollback(Path file) throws Exception {
-        try (var store = new AgentStore(file, () -> START)) {
+        try (var store = new AgentStore(file, () -> START, () -> 500)) {
             var run = claim(store, create(store, ",steps:'清点'"));
             long version = run.version();
             assert store.reserve(run, "east", "glass", 64, 32) == 32;
@@ -155,7 +158,7 @@ public final class AgentStateChecks {
     }
 
     private static void resumeParent(Path file) throws Exception {
-        try (var store = new AgentStore(file, () -> START)) {
+        try (var store = new AgentStore(file, () -> START, () -> 500)) {
             var root = create(store, ",nodes:[{key:'a',title:'东站',goal:'盘点',acceptance:'记录'}]");
             long id = num(root, "id");
             assert of(root) == WAITING_CHILDREN;
@@ -176,6 +179,81 @@ public final class AgentStateChecks {
             assert scalar(file, "SELECT count(*) FROM state_writes WHERE before='paused' AND after='waiting_children'") == 1;
             assert store.claim(id, num(resumed, "version")) == null;
             assert store.eligible().size() == 1;
+        }
+    }
+
+    /** 两种时钟独立推进，验证重启、极低 TPS、手动暂停及切换计时方式。 */
+    private static void gameTimers(Path file) throws Exception {
+        var wall = new AtomicLong(START);
+        var ticks = new AtomicLong(3_000_000_000L);
+        long first = ticks.get();
+        var date = java.time.Instant.ofEpochMilli(START + 60_000).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime();
+        try (var db = new AgentStore(file, wall::get, ticks::get)) {
+            var relative = create(db, ",seconds:1");
+            var absolute = create(db, ",start_at:'" + date + "'");
+            assert num(relative, "wake_tick") == first + 20 && num(relative, "wake") == 0;
+            assert num(absolute, "wake") == START + 60_000 && num(absolute, "wake_tick") == 0;
+            assert db.nextTick() == first + 20 && !db.pendingExecution();
+            assert num(db.call(OWNER, "tasks", args("view:'timers'")), "total") == 2;
+            ticks.addAndGet(19);
+            assert db.eligible().isEmpty() && db.waitingStatus().contains("1 tick");
+            assert db.claim(1, num(relative, "version")) == null;
+        }
+        wall.addAndGet(86_400_000);
+        try (var db = new AgentStore(file, wall::get, ticks::get)) {
+            assert db.eligible().size() == 1 && db.nextTick() == first + 20;
+            db.finish(claim(db, task(db, 2)), "completed", "日历已唤醒", 0, 0);
+            assert !db.pendingExecution();
+            ticks.incrementAndGet();
+            assert db.pendingExecution() && db.nextTick() == Long.MAX_VALUE;
+            var run = claim(db, task(db, 1));
+            assert !AgentWake.from(task(db, 1)).scheduled();
+            db.finish(run, "waiting", "等待下一步", 0, 1);
+            var paused = db.call(OWNER, "pause", task(db, 1));
+            ticks.addAndGet(20);
+            assert db.eligible().isEmpty();
+            assert of(db.call(OWNER, "resume", paused)) == QUEUED;
+            db.finish(claim(db, task(db, 1)), "completed", "完成", 0, 0);
+            var longest = create(db, ",seconds:315360000");
+            assert num(longest, "wake_tick") == ticks.get() + 6_307_200_000L;
+            var change = args("id:3,version:1,start_at:'2099-01-01T08:00'");
+            var calendar = db.call(OWNER, "reschedule", change);
+            assert num(calendar, "wake_tick") == 0 && num(calendar, "wake") > wall.get();
+            assert db.nextTick() == Long.MAX_VALUE;
+            var back = db.call(OWNER, "reschedule", args("id:3,version:2,seconds:5"));
+            assert num(back, "wake") == 0 && num(back, "wake_tick") == ticks.get() + 100;
+            assert !AgentWake.from(db.call(OWNER, "wake", back)).scheduled();
+        }
+    }
+
+    /** 复现旧库的时间列和索引，验证向上取整、已到期的等待、日期保留和幂等升级。 */
+    private static void timerMigration(Path file) throws Exception {
+        fixture(file, """
+            CREATE TABLE tasks(
+                id INTEGER PRIMARY KEY, owner TEXT, name TEXT, chat INTEGER, title TEXT, goal TEXT, acceptance TEXT,
+                priority INTEGER, offline INTEGER, state TEXT, progress TEXT DEFAULT '', reason TEXT DEFAULT '',
+                wake INTEGER DEFAULT 0, version INTEGER DEFAULT 1, token TEXT DEFAULT '', lease INTEGER DEFAULT 0,
+                last_run INTEGER DEFAULT 0, created INTEGER, updated INTEGER, checked INTEGER DEFAULT 0,
+                start_at TEXT DEFAULT '', deadline INTEGER DEFAULT 0, probe_after INTEGER DEFAULT 0)
+            """, "CREATE INDEX agent_probe_queue ON tasks(state,probe_after)", """
+            INSERT INTO tasks(id,state,wake,start_at,deadline,probe_after) VALUES
+              (1,'waiting',1800000000051,'',0,0),
+              (2,'waiting',1800000060000,'2027-01-15T08:01',0,0),
+              (3,'waiting_condition',0,'',1800000001000,1800000000050),
+              (4,'waiting',1799999999000,'',0,0),
+              (5,'waiting',0,'',0,0)
+            """);
+        try (var db = new AgentStore(file, () -> START, () -> 400)) {
+            assert AgentWake.from(task(db, 1)).equals(new AgentWake(0, 402));
+            assert AgentWake.from(task(db, 2)).equals(new AgentWake(START + 60_000, 0));
+            assert num(task(db, 3), "deadline_tick") == 420 && num(task(db, 3), "probe_after_tick") == 401;
+            assert db.nextTick() == 401;
+            assert db.eligible().size() == 1 && num(db.eligible().get(0).getAsJsonObject(), "id") == 4;
+            assert !AgentWake.from(task(db, 5)).scheduled();
+        }
+        try (var db = new AgentStore(file, () -> START + 600_000, () -> 401)) {
+            assert db.nextTick() == 402 && num(task(db, 3), "deadline_tick") == 420;
+            assert db.eligible().size() == 2;
         }
     }
 
@@ -200,20 +278,21 @@ public final class AgentStateChecks {
             """, """
             INSERT INTO agent_questions VALUES(91,72,21,1,'text','目的地','[]',0,'','pending','','',1,1)
             """, "CREATE VIEW agent_unlocked AS SELECT id FROM tasks");
-        try (var store = new AgentStore(file, () -> START)) {
+        try (var store = new AgentStore(file, () -> START, () -> 500)) {
             var old = task(store, 71);
             assert of(old) == PAUSED && num(old, "version") == 7;
             assert str(old, "kind").equals("task") && str(old, "schedule").equals("once");
             assert old.getAsJsonArray("checks").isEmpty() && old.getAsJsonArray("conditions").isEmpty();
             assert num(old, "retry_limit") == 2 && num(old, "retry_seconds") == 30;
             var resumed = store.call(OWNER, "resume", args("id:71,version:7"));
-            assert of(resumed) == WAITING && num(resumed, "wake") == START + 60_000;
+            assert of(resumed) == WAITING && num(resumed, "wake_tick") == 1700 && num(resumed, "wake") == 0;
             assert str(store.pending(OWNER.id()).get(0).getAsJsonObject(), "scope").equals("task");
             assert of(store.call(OWNER, "answer", args("id:91,version:3,answer:'东站'"))) == QUEUED;
         }
-        try (var reopened = new AgentStore(file, () -> START)) {
+        try (var reopened = new AgentStore(file, () -> START, () -> 500)) {
             assert of(task(reopened, 71)) == WAITING && num(task(reopened, 71), "version") == 8;
             assert reopened.pending(OWNER.id()).isEmpty();
+            assert reopened.nextTick() == 1700;
             var answer = task(reopened, 72).getAsJsonArray("questions").get(0).getAsJsonObject();
             assert str(answer, "answer").equals("东站") && str(answer, "scope").equals("task");
             assert scalar(file, "SELECT count(*) FROM tasks") == 2;
@@ -223,7 +302,7 @@ public final class AgentStateChecks {
 
     private static void restart(Path file) throws Exception {
         long id;
-        try (var store = new AgentStore(file, () -> START)) {
+        try (var store = new AgentStore(file, () -> START, () -> 500)) {
             var run = claim(store, create(store, ""));
             id = run.task();
             store.intent(run, "take_from_container", "东站");
@@ -235,14 +314,14 @@ public final class AgentStateChecks {
             BEGIN SELECT RAISE(ABORT, 'fixture-abort'); END
             """);
         expectAbort(() -> {
-            try (var ignored = new AgentStore(file, () -> START)) {
+            try (var ignored = new AgentStore(file, () -> START, () -> 500)) {
                 throw new AssertionError("重启时应撤销失效预留");
             }
         });
         assert scalar(file, "SELECT count(*) FROM tasks WHERE state='running' AND token!=''") == 1;
         assert scalar(file, "SELECT count(*) FROM reservations") == 1;
         fixture(file, "DROP TRIGGER reject_cleanup");
-        try (var store = new AgentStore(file, () -> START)) {
+        try (var store = new AgentStore(file, () -> START, () -> 500)) {
             var task = task(store, id);
             assert of(task) == REVIEW && num(task, "checked") == 1;
             assert store.eligible().isEmpty() && !store.hasReservations();

@@ -42,7 +42,7 @@ final class AgentProgress {
      * @param next 请求的状态码
      * @param progress 实际进度或交付依据
      * @param done 已完成的最后一个步骤序号，从一开始，零表示不推进
-     * @param seconds 等待时长，单位为秒，零表示不设定时唤醒
+     * @param seconds 等待时长，单位为游戏秒，零表示不设定时唤醒
      * @param lesson 待核实的经验摘要，空串表示没有经验
      * @return 保存后的状态码，可能与请求值不同
      * @throws IllegalArgumentException 状态码、等待时间、进度或依赖条件不满足要求
@@ -74,7 +74,7 @@ final class AgentProgress {
         }
         if (!pending && done > 0)
             db.change("UPDATE task_steps SET done=1 WHERE task=? AND pos<=?", id, done);
-        long wake = state == WAITING && seconds > 0 ? db.now() + seconds * 1000 : 0;
+        var wake = state == WAITING ? AgentWake.after(db.tick(), seconds) : AgentWake.NONE;
         states.checkpoint(id, state, summary, pending, wake);
         db.log(id, SELF, "checkpoint", summary, state.code);
         plans.settle(id);
@@ -150,12 +150,12 @@ final class AgentProgress {
         var state = unknown ? REVIEW : FAILED;
         if (retry) {
             long delay = Math.min(86400, num(task, "retry_seconds") * (1L << tries));
-            next = db.now() + delay * 1000;
+            next = GameTicks.target(db.tick(), delay);
             tries++;
             state = str(task, "checks").equals("[]") ? WAITING : VERIFYING;
             if (state == VERIFYING) stage = checkOnly ? str(task, "check_stage") : "before_retry";
             String action = checkOnly ? "只重新取证" : state == VERIFYING ? "先复查，仍未达标再调整执行" : "复查现场后重试";
-            reason = delay + " 秒后" + action + "（" + tries + "/" + limit + "）。" + detail;
+            reason = delay + " 游戏秒后" + action + "（" + tries + "/" + limit + "）。" + detail;
         } else if (unknown) reason = "需要人工核实，停止自动操作。" + detail;
         else if (!kind.equals("permanent")) reason = "已用完自动重试次数。" + detail;
         states.failure(id, state, reason, kind, tries, stage, next);
@@ -176,9 +176,9 @@ final class AgentProgress {
      */
     String complete(JsonObject row, String summary) throws SQLException {
         long id = num(row, "id");
-        long wake = AgentTaskState.nextCycle(row, db.now());
+        var wake = AgentTaskState.nextCycle(row, db.now(), db.tick());
         db.change("UPDATE task_steps SET done=1 WHERE task=?", id);
-        if (wake > 0) {
+        if (wake.scheduled()) {
             db.log(id, SELF, "cycle", summary, COMPLETED.code);
             db.change("UPDATE task_steps SET done=0 WHERE task=?", id);
             plans.retire(id, "上轮计划已完成。");

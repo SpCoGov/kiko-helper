@@ -27,6 +27,7 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.storage.LevelResource;
@@ -83,15 +84,29 @@ public final class KikoConversations {
     private final KikoPlayerHud hud;
     private final KikoEntityLease entityLease = new KikoEntityLease();
     private final KikoWorldEvents events = new KikoWorldEvents();
+    // 仅主线程读取世界，任务线程和面板共享最近一个游戏刻的快照。
+    private volatile long gameTick;
     private final KikoAuraControl aura = new KikoAuraControl(System::nanoTime);
     private volatile AgentRuntime agent;
 
     public void openAgent(MinecraftServer server) {
+        gameTick = server.overworld().getGameTime();
         try { agent = new AgentRuntime(this, server); }
         catch (SQLException failed) { LOG.error("无法打开存档任务与记忆数据库", failed); }
     }
 
     public AgentRuntime agent() { return agent; }
+
+    /**
+     * 主世界更新后立即发布新游戏刻。控制台会在当前服务器刻结束前处理命令，
+     * 此时新建计时器必须以刚走完的游戏刻为起点。
+     * @param level 本次完成更新的世界
+     */
+    public void publishGameTick(ServerLevel level) {
+        if (level == level.getServer().overworld()) gameTick = level.getGameTime();
+    }
+
+    long gameTick() { return gameTick; }
     private KikoPlayer observedPlayer;
     private final KikoService service;
 

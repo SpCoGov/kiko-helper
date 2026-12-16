@@ -38,6 +38,7 @@ public final class AgentRuntime {
     private String lastOwner="";
     // 空服暂停时原版 getTickCount() 停止增长，Kiko 自己的调度轮次仍然推进。
     private long schedulerTick, nextPoll;
+    private long nextGamePoll=Long.MAX_VALUE;
     private CompletableFuture<Void> pendingPlayer;
     private volatile String status="等待调度";
     private static final class Work {
@@ -60,7 +61,7 @@ public final class AgentRuntime {
 
     AgentRuntime(KikoConversations conv,MinecraftServer server) throws SQLException {
         this.conv=conv;
-        store=new AgentStore(KikoConversations.historyPath(server).resolveSibling("kiko-agent.sqlite3"));
+        store=new AgentStore(KikoConversations.historyPath(server).resolveSibling("kiko-agent.sqlite3"),conv::gameTick);
         ACTIVE.put(server,this);
     }
     public AgentStore store(){return store;}
@@ -149,7 +150,7 @@ public final class AgentRuntime {
     }
 
     private static String clock(){
-        return "当前服务器时间 "+AgentSchedule.show(System.currentTimeMillis())+"（"+AgentSchedule.zoneName()+"）。按这个时区理解未特别指定时区的定时要求。\n";
+        return "当前服务器时间 "+AgentSchedule.show(System.currentTimeMillis())+"（"+AgentSchedule.zoneName()+"）。指定日期时使用此时区。任务相对时长按每秒 20 游戏刻计算，直接填游戏秒数，不能折算成现实日期。\n";
     }
     private Object suspend(Actor who,Run run,KikoJob<?> job,String tool,JsonObject args) throws SQLException {
         synchronized(store){
@@ -158,7 +159,8 @@ public final class AgentRuntime {
             job.suspensionMessage=AgentInteractions.message(task);
             job.suspended=task;
             job.checkpointed=true;
-            return Map.of("saved",true,"task",num(task,"id"),"state",str(task,"state"),"wake",num(task,"wake"));
+            return Map.of("saved",true,"task",num(task,"id"),"state",str(task,"state"),"wake",num(task,"wake"),
+                "wake_tick",num(task,"wake_tick"),"game_tick",num(task,"game_tick"));
         }
     }
 
@@ -214,7 +216,7 @@ public final class AgentRuntime {
             if(probes.containsKey(probe.task()))continue;
             // 等待条件可以复用刚下线时的只读状态，正式验收仍需实时采样。
             boolean needsBody=(!probe.waiting() || conv.service().idlePlayer()==null)
-                && (probe.deadline()<=0 || System.currentTimeMillis()<probe.deadline())
+                && !probe.expired(conv.gameTick())
                 && probe.rules().stream().anyMatch(AgentWorldChecks::needsPlayer);
             var ready=needsBody?conv.service().requestPlayer(server):CompletableFuture.<Void>completedFuture(null);
             var thread=Thread.ofVirtual().name("kiko-condition-"+probe.task()).unstarted(()->{
@@ -223,7 +225,7 @@ public final class AgentRuntime {
                     if(!store.applies(probe))return;
                     AgentRules.Report report;
                     try{
-                        if(probe.deadline()>0 && System.currentTimeMillis()>=probe.deadline())
+                        if(probe.expired(conv.gameTick()))
                             report=new AgentRules.Report(AgentRules.Status.UNKNOWN,new JsonArray(),"已超过等待截止时间。");
                         else {
                             ready.get(30,TimeUnit.SECONDS);
@@ -279,11 +281,16 @@ public final class AgentRuntime {
             pendingPlayer=null;
             nextPoll=tick;
         }
-        if(tick<nextPoll)return;
-        nextPoll=tick+20;
+        if(tick<nextPoll && conv.gameTick()<nextGamePoll)return;
+        nextPoll=tick+GameTicks.PER_SECOND;
+        nextGamePoll=Long.MAX_VALUE;
         if(!enabled){status="服务已停用";return;}
         try{
-            if(!draining)pollConditions(server);
+            // 常规轮询仍可处理空服时的日历任务。游戏倒计时还会在目标刻触发一次调度。
+            if(!draining){
+                nextGamePoll=store.nextTick();
+                pollConditions(server);
+            }
             for(var w:List.copyOf(active.values())){
                 if(w.job.checkpointed)continue;
                 if(!store.renew(w.run) || (!w.offline && recipient(server,w.run.owner())==null))

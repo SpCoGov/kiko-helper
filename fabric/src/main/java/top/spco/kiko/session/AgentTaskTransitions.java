@@ -103,21 +103,21 @@ final class AgentTaskTransitions {
      * @param chat 原会话编号，零表示无关联会话
      * @param details 经过校验的标题、目标、验收说明和执行设置
      * @param state 按暂停标志和唤醒时间决定的初始状态
-     * @param wake 唤醒时间的 Unix 毫秒时间戳，零表示未设定时唤醒
+     * @param wake 日历或游戏刻唤醒计划
      * @param timer 解析后的日历计划与时区
      * @param repeat 固定重复间隔，单位为秒，零表示不按固定间隔重复
      * @return 新任务的编号
      * @throws SQLException 插入任务或获取编号失败
      */
-    long create(String owner, String name, long chat, Details details, AgentTaskState state, long wake,
+    long create(String owner, String name, long chat, Details details, AgentTaskState state, AgentWake wake,
                 AgentSchedule timer, long repeat) throws SQLException {
         long now = db.now();
         db.change("""
-            INSERT INTO tasks(owner,name,chat,title,goal,acceptance,priority,offline,state,wake,created,updated,
+            INSERT INTO tasks(owner,name,chat,title,goal,acceptance,priority,offline,state,wake,wake_tick,created,updated,
                 repeat_seconds,start_at,schedule,zone)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """, owner, name, chat, details.title, details.goal, details.acceptance, details.priority,
-            details.offline ? 1 : 0, state.code, wake, now, now, repeat, timer.start(), timer.frequency(), timer.zone());
+            details.offline ? 1 : 0, state.code, wake.millis(), wake.tick(), now, now, repeat, timer.start(), timer.frequency(), timer.zone());
         return db.lastId();
     }
 
@@ -175,9 +175,9 @@ final class AgentTaskTransitions {
     boolean claim(long id, long version, String token) throws SQLException {
         long now = db.now();
         return db.change("""
-            UPDATE tasks SET state='running',version=version+1,lease=?,token=?,last_run=?,updated=?,wake=0
+            UPDATE tasks SET state='running',version=version+1,lease=?,token=?,last_run=?,updated=?,wake=0,wake_tick=0
             WHERE id=? AND version=? AND
-            """ + AgentQueue.READY, now + LEASE_MS, token, now, now, id, version, now) == 1;
+            """ + AgentQueue.READY, now + LEASE_MS, token, now, now, id, version, now, db.tick()) == 1;
     }
 
     /**
@@ -234,14 +234,14 @@ final class AgentTaskTransitions {
      *
      * @param id 任务编号
      * @param state 等待答复或等待时间的状态
-     * @param wake 唤醒时间的 Unix 毫秒时间戳，零表示未设定时唤醒
+     * @param wake 日历或游戏刻唤醒计划
      * @param progress 恢复时需要的进度说明
      * @param reason 写入任务记录的原因
      * @throws AgentStore.Conflict 任务无法继续修改
      * @throws SQLException 读写当前存档的数据库失败
      */
-    void suspend(long id, AgentTaskState state, long wake, String progress, String reason) throws SQLException {
-        move(id, state, "wake=?,progress=?,reason=?", wake, progress, reason);
+    void suspend(long id, AgentTaskState state, AgentWake wake, String progress, String reason) throws SQLException {
+        move(id, state, "wake=?,wake_tick=?,progress=?,reason=?", wake.millis(), wake.tick(), progress, reason);
     }
 
     /**
@@ -281,15 +281,16 @@ final class AgentTaskTransitions {
      * @param id 任务编号
      * @param state 目标任务状态
      * @param reason 写入任务记录的原因
-     * @param wake 唤醒时间的 Unix 毫秒时间戳，零表示未设定时唤醒
+     * @param wake 日历或游戏刻唤醒计划
      * @param checked 是否需要先由人工核实
      * @param suspended 恢复时要还原的状态，没有时为 {@code null}
      * @throws AgentStore.Conflict 任务无法继续修改
      * @throws SQLException 读写当前存档的数据库失败
      */
-    void manual(long id, AgentTaskState state, String reason, long wake, boolean checked, AgentTaskState suspended)
+    void manual(long id, AgentTaskState state, String reason, AgentWake wake, boolean checked, AgentTaskState suspended)
         throws SQLException {
-        move(id, state, "reason=?,wake=?,checked=?,suspended_state=?", reason, wake, checked ? 1 : 0, savedCode(suspended));
+        move(id, state, "reason=?,wake=?,wake_tick=?,checked=?,suspended_state=?", reason, wake.millis(), wake.tick(),
+            checked ? 1 : 0, savedCode(suspended));
     }
 
     /**
@@ -321,9 +322,9 @@ final class AgentTaskTransitions {
     void resetGoal(long id, String checks, boolean keepWait, boolean replan) throws SQLException {
         db.change("""
             UPDATE tasks SET checks=?,check_result='',failure_kind='',retries=0,pending_lesson='',
-                check_stage='',probe_after=0 WHERE id=?
+                check_stage='',probe_after_tick=0 WHERE id=?
             """, checks, id);
-        if (!keepWait) db.change("UPDATE tasks SET wait_result='',conditions='[]',deadline=0 WHERE id=?", id);
+        if (!keepWait) db.change("UPDATE tasks SET wait_result='',conditions='[]',deadline_tick=0 WHERE id=?", id);
         if (replan) {
             db.change("UPDATE tasks SET replan_reason='目标有变，检查旧分支的交付记录后制定剩余计划。',replans=0 WHERE id=?", id);
         }
@@ -350,7 +351,7 @@ final class AgentTaskTransitions {
      * @throws SQLException 读写当前存档的数据库失败
      */
     void clearPending(long id) throws SQLException {
-        db.change("UPDATE tasks SET probe_after=0,deadline=0,pending_lesson='' WHERE id=?", id);
+        db.change("UPDATE tasks SET probe_after_tick=0,deadline_tick=0,pending_lesson='' WHERE id=?", id);
     }
 
     /**
@@ -362,7 +363,7 @@ final class AgentTaskTransitions {
      */
     void resetAttempts(long id, boolean verifyFirst) throws SQLException {
         db.change("""
-            UPDATE tasks SET retries=0,replans=0,failure_kind='',check_stage=?,probe_after=0 WHERE id=?
+            UPDATE tasks SET retries=0,replans=0,failure_kind='',check_stage=?,probe_after_tick=0 WHERE id=?
             """, verifyFirst ? "before_retry" : "", id);
         if (verifyFirst) clearPending(id);
     }
@@ -385,7 +386,7 @@ final class AgentTaskTransitions {
         if (checks != null) {
             db.change("""
                 UPDATE tasks SET checks=?,check_result='',check_stage='',pending_lesson='',retries=0,
-                    failure_kind='',probe_after=0,suspended_state=CASE
+                    failure_kind='',probe_after_tick=0,suspended_state=CASE
                     WHEN suspended_state='verifying' AND ?='[]' THEN '' ELSE suspended_state END
                 WHERE id=? AND checks!=?
                 """, checks, checks, id, checks);
@@ -427,7 +428,7 @@ final class AgentTaskTransitions {
      * @param paused 是否保持暂停
      * @param rules 序列化的现场条件数组
      * @param mode 组合方式 {@code all} 或 {@code any}
-     * @param deadline 截止时间的 Unix 毫秒时间戳，零表示不限时
+     * @param deadline 等待截止的游戏刻，零表示不限时
      * @param note 等待原因
      * @param progress 覆盖原进度的文本，{@code null} 时保留原进度
      * @throws AgentStore.Conflict 任务无法继续修改
@@ -436,8 +437,8 @@ final class AgentTaskTransitions {
     void waitFor(long id, boolean paused, String rules, String mode, long deadline, String note, String progress)
         throws SQLException {
         move(id, paused ? PAUSED : WAITING_CONDITION, """
-            conditions=?,wait_mode=?,deadline=?,probe_after=0,wait_result='',probed_at=0,
-            suspended_state=?,wake=0,check_stage='',pending_lesson='',reason=?,progress=coalesce(?,progress)
+            conditions=?,wait_mode=?,deadline_tick=?,probe_after_tick=0,wait_result='',probed_at=0,
+            suspended_state=?,wake=0,wake_tick=0,check_stage='',pending_lesson='',reason=?,progress=coalesce(?,progress)
             """, rules, mode, deadline, paused ? WAITING_CONDITION.code : "", note, progress);
     }
 
@@ -451,7 +452,7 @@ final class AgentTaskTransitions {
      */
     void clearWait(long id, AgentTaskState next) throws SQLException {
         move(id, next, """
-            suspended_state='',conditions='[]',deadline=0,probe_after=0,wait_result='',
+            suspended_state='',conditions='[]',deadline_tick=0,probe_after_tick=0,wait_result='',
             reason='已手动结束等待，条件未经确认。继续前先核实现场。'
             """);
     }
@@ -460,13 +461,13 @@ final class AgentTaskTransitions {
      * 保存未满足条件的中间读数和下次采样时间，不推进任务版本。
      *
      * @param id 任务编号
-     * @param next 下次允许采样的 Unix 毫秒时间戳
+     * @param next 下次允许采样的游戏刻
      * @param now 当前 Unix 毫秒时间戳
      * @param result 序列化的本轮实测报告
      * @throws SQLException 读写当前存档的数据库失败
      */
     void observedWait(long id, long next, long now, String result) throws SQLException {
-        db.change("UPDATE tasks SET probe_after=?,probed_at=?,wait_result=? WHERE id=?", next, now, result, id);
+        db.change("UPDATE tasks SET probe_after_tick=?,probed_at=?,wait_result=? WHERE id=?", next, now, result, id);
     }
 
     /**
@@ -482,7 +483,7 @@ final class AgentTaskTransitions {
      */
     void finishWait(long id, AgentTaskState state, String reason, String result, long now) throws SQLException {
         boolean expired = state == REVIEW;
-        move(id, state, "reason=?,wait_result=?,checked=?,probed_at=?,failure_kind=?,probe_after=0,deadline=0",
+        move(id, state, "reason=?,wait_result=?,checked=?,probed_at=?,failure_kind=?,probe_after_tick=0,deadline_tick=0",
             reason, result, expired ? 1 : 0, now, expired ? "wait_timeout" : "");
     }
 
@@ -510,7 +511,7 @@ final class AgentTaskTransitions {
     void verify(long id, String progress, String lesson) throws SQLException {
         move(id, VERIFYING, """
             progress=?,reason='正在按验收条件核对现场。',check_stage='after',
-            probe_after=0,deadline=0,wake=0,pending_lesson=?
+            probe_after_tick=0,deadline_tick=0,wake=0,wake_tick=0,pending_lesson=?
             """, excerpt(progress), excerpt(lesson));
     }
 
@@ -523,7 +524,7 @@ final class AgentTaskTransitions {
      * @throws SQLException 读写当前存档的数据库失败
      */
     void retryAfterCheck(long id, String reason) throws SQLException {
-        move(id, QUEUED, "reason=?,check_stage='',pending_lesson='',probe_after=0", reason);
+        move(id, QUEUED, "reason=?,check_stage='',pending_lesson='',probe_after_tick=0", reason);
     }
 
     /**
@@ -535,13 +536,13 @@ final class AgentTaskTransitions {
      * @param kind 失败类别
      * @param tries 已安排的自动重试次数
      * @param stage 下一次验收所处的阶段
-     * @param next 下次重试的 Unix 毫秒时间戳，无重试时为零
+     * @param next 下次重试的游戏刻，无重试时为零
      * @throws AgentStore.Conflict 任务无法继续修改
      * @throws SQLException 读写当前存档的数据库失败
      */
     void failure(long id, AgentTaskState state, String reason, String kind, long tries, String stage, long next)
         throws SQLException {
-        move(id, state, "reason=?,failure_kind=?,retries=?,check_stage=?,checked=?,probe_after=?,wake=?",
+        move(id, state, "reason=?,failure_kind=?,retries=?,check_stage=?,checked=?,probe_after_tick=?,wake=0,wake_tick=?",
             excerpt(reason), kind, tries, stage, state == REVIEW ? 1 : 0,
             state == VERIFYING ? next : 0, state == WAITING ? next : 0);
     }
@@ -553,13 +554,13 @@ final class AgentTaskTransitions {
      * @param state 目标任务状态
      * @param summary 本次步骤的进度摘要
      * @param pending 是否还有未确认的操作
-     * @param wake 唤醒时间的 Unix 毫秒时间戳，零表示未设定时唤醒
+     * @param wake 日历或游戏刻唤醒计划
      * @throws AgentStore.Conflict 任务无法继续修改
      * @throws SQLException 读写当前存档的数据库失败
      */
-    void checkpoint(long id, AgentTaskState state, String summary, boolean pending, long wake) throws SQLException {
-        move(id, state, "progress=?,reason=?,wake=?,checked=?", summary,
-            pending ? "存在未确认的操作，请核实后再继续。" : "", wake, state == REVIEW ? 1 : 0);
+    void checkpoint(long id, AgentTaskState state, String summary, boolean pending, AgentWake wake) throws SQLException {
+        move(id, state, "progress=?,reason=?,wake=?,wake_tick=?,checked=?", summary,
+            pending ? "存在未确认的操作，请核实后再继续。" : "", wake.millis(), wake.tick(), state == REVIEW ? 1 : 0);
     }
 
     /**
@@ -567,17 +568,17 @@ final class AgentTaskTransitions {
      *
      * @param row 完成前的任务行
      * @param summary 本次步骤的进度摘要
-     * @param wake 下一轮的唤醒时间戳，单次交付为零
+     * @param wake 下一轮的唤醒计划，单次交付时不安排
      * @return 周期任务返回时间等待，单次任务返回已完成
      * @throws AgentStore.Conflict 任务已结束或归档
      * @throws SQLException 读写当前存档的数据库失败
      */
-    AgentTaskState complete(JsonObject row, String summary, long wake) throws SQLException {
-        AgentTaskState target = wake > 0 ? WAITING : COMPLETED;
+    AgentTaskState complete(JsonObject row, String summary, AgentWake wake) throws SQLException {
+        AgentTaskState target = wake.scheduled() ? WAITING : COMPLETED;
         move(num(row, "id"), target, """
-            progress=?,reason='',wake=?,checked=0,retries=?,replans=?,failure_kind='',check_stage='',
-            probe_after=0,pending_lesson='',replan_reason='',suspended_state=''
-            """, summary, wake, wake > 0 ? 0 : num(row, "retries"), wake > 0 ? 0 : num(row, "replans"));
+            progress=?,reason='',wake=?,wake_tick=?,checked=0,retries=?,replans=?,failure_kind='',check_stage='',
+            probe_after_tick=0,pending_lesson='',replan_reason='',suspended_state=''
+            """, summary, wake.millis(), wake.tick(), wake.scheduled() ? 0 : num(row, "retries"), wake.scheduled() ? 0 : num(row, "replans"));
         return target;
     }
 
@@ -610,7 +611,7 @@ final class AgentTaskTransitions {
      * @throws SQLException 读写当前存档的数据库失败
      */
     void revoke(long id, AgentTaskState next, boolean pending, String reason) throws SQLException {
-        move(id, next, "checked=?,reason=?,wake=0", pending ? 1 : 0, reason);
+        move(id, next, "checked=?,reason=?,wake=0,wake_tick=0", pending ? 1 : 0, reason);
     }
 
     /**
@@ -665,7 +666,7 @@ final class AgentTaskTransitions {
      * @throws SQLException 读写当前存档的数据库失败
      */
     void startChildren(long id) throws SQLException {
-        move(id, WAITING_CHILDREN, "wake=0");
+        move(id, WAITING_CHILDREN, "wake=0,wake_tick=0");
     }
 
     /**

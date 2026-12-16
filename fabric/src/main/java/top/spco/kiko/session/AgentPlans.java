@@ -225,12 +225,12 @@ final class AgentPlans {
      */
     void startDue() throws SQLException {
         var list = db.rows("""
-            SELECT id FROM tasks WHERE state='waiting' AND wake>0 AND wake<=? AND checked=0
+            SELECT id FROM tasks WHERE state='waiting' AND %s AND checked=0
             AND %s
             AND EXISTS(SELECT 1 FROM tasks c WHERE c.parent=tasks.id AND c.retired=0 AND c.state!='completed')
             AND replan_reason=''
-            ORDER BY wake,id LIMIT 32
-            """.formatted(AgentQueue.UNLOCKED), db.now());
+            ORDER BY id LIMIT 32
+            """.formatted(AgentQueue.DUE, AgentQueue.UNLOCKED), db.now(), db.tick());
         for (var e : list) {
             long id = num(e.getAsJsonObject(), "id");
             states.startChildren(id);

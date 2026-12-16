@@ -34,7 +34,9 @@ public final class AgentInteractions {
                 if(str(q,"state").equals("pending"))text.append("\n").append(AgentQuestions.summary(q));
             }
         }else{
-            text.append(str(task,"reason")).append("\n").append(str(task,"progress"));
+            text.append(str(task,"reason"));
+            if(num(task,"wake_tick")>0)text.append("（").append(Math.max(0,num(task,"wake_tick")-num(task,"game_tick"))).append(" tick）");
+            text.append("\n").append(str(task,"progress"));
             if(AgentTaskState.WAITING_CONDITION.code.equals(str(task,"state")))AgentRuleCommands.describe(text,task);
         }
         return text.toString();
@@ -225,7 +227,12 @@ public final class AgentInteractions {
                         var t=e.getAsJsonObject();
                         msg.append("\n#").append(num(t,"id")).append(" · ").append(str(t,"title")).append(" · ")
                             .append(AgentCommands.label(str(t,"state")));
-                        if(num(t,"wake")>0)msg.append(" · ").append(AgentSchedule.show(num(t,"wake")));
+                        var wake=AgentWake.from(t);
+                        long tick=num(result,"game_tick");
+                        if(wake.scheduled())msg.append(" · ").append(wake.display(tick));
+                        if(num(t,"deadline_tick")>0)msg.append(" · 等待超时 · ").append(GameTicks.remaining(num(t,"deadline_tick"),tick));
+                        if(num(t,"probe_after_tick")>0 && AgentTaskState.VERIFYING.code.equals(str(t,"state")))
+                            msg.append(" · 下次复查 · ").append(GameTicks.remaining(num(t,"probe_after_tick"),tick));
                     }
                     KikoMessages.send(source,KikoMessages.info(msg.toString()));
                 }

@@ -105,7 +105,7 @@ public final class AgentCommands {
                     args.addProperty("version",num(result,"version"));
                     if(words.length==2)args.addProperty("reason",words[1]);
                     if(action.equals("reschedule")){
-                        if(words.length!=2)throw new IllegalArgumentException("用法 /kiko task reschedule 编号 秒数或日期T时间");
+                        if(words.length!=2)throw new IllegalArgumentException("用法 /kiko task reschedule 编号 游戏秒数或日期T时间");
                         AgentSchedule.parseWait(args,words[1]);
                     }
                     if(action.equals("share")){
@@ -135,7 +135,9 @@ public final class AgentCommands {
                         message.append(num(line,"done")==1?"\n✓ ":"\n○ ").append(str(line,"text"));
                     }
                     AgentRuleCommands.describe(message,result);
-                    if(num(result,"wake")>0)message.append("\n唤醒时间 · ").append(AgentSchedule.show(num(result,"wake"))).append(" · ").append(AgentSchedule.zoneName());
+                    var wake=AgentWake.from(result);
+                    if(wake.scheduled())message.append("\n唤醒时间 · ").append(wake.display(num(result,"game_tick")));
+                    if(wake.millis()>0)message.append(" · ").append(AgentSchedule.zoneName());
                     for(var field:List.of("progress","reason"))if(!str(result,field).isBlank())message.append("\n").append(str(result,field));
                     if(AgentTaskState.WAITING_USER.code.equals(str(result,"state")))AgentInteractions.notify(source,result);
                 }else{

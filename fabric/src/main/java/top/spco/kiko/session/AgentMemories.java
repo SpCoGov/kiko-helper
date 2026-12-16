@@ -85,7 +85,7 @@ final class AgentMemories {
             String context = field(p, "context", 160, false);
             String content = field(p, "content", 1200, true);
             String confidence = flag(p, "candidate") ? "candidate" : "confirmed";
-            long expiry = delay(p, "seconds");
+            long expiry = delaySeconds(p, "seconds") * 1000;
             if (expiry != 0) expiry += db.now();
             if (original != null) {
                 if (!p.has("seconds")) expiry = num(original, "expires");
@@ -168,12 +168,15 @@ final class AgentMemories {
     String recall(Actor actor, String prompt) throws SQLException {
         var context = new JsonObject();
         var current = db.rows("""
-            SELECT t.id,t.title,t.state,t.version,t.wake,t.kind,substr(t.progress,1,200) progress,t.owner
+            SELECT t.id,t.title,t.state,t.version,t.wake,t.wake_tick,t.kind,substr(t.progress,1,200) progress,t.owner
               FROM tasks t LEFT JOIN task_chats c ON c.task=t.id AND c.chat=? AND c.chat>0
               WHERE t.owner=? AND t.state NOT IN ('completed','cancelled')
               ORDER BY c.touched DESC,t.updated DESC LIMIT 5
             """, actor.chat(), actor.id());
-        if (!current.isEmpty()) context.add("本人未完成任务", current);
+        if (!current.isEmpty()) {
+            context.addProperty("当前游戏刻", db.tick());
+            context.add("本人未完成任务", current);
+        }
         if (actor.chat() > 0) {
             var replies = db.rows("""
                 SELECT q.question,q.answer FROM agent_questions q

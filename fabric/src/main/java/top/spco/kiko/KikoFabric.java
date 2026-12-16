@@ -96,6 +96,7 @@ public final class KikoFabric implements DedicatedServerModInitializer {
             if (entity instanceof Mob && entity.getRemovalReason() != null && entity.getRemovalReason().shouldDestroy())
                 chats.forgetAttacker(entity.getUUID());
         });
+        ServerTickEvents.END_LEVEL_TICK.register(chats::publishGameTick);
         ServerTickEvents.END_SERVER_TICK.register(service::tick);
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             if (server.getTickCount() % 100 == 0) server.getAllLevels().forEach(WorkerDrops::retry);

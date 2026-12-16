@@ -72,7 +72,7 @@ final class AgentRuleCommands {
             }
             case "retries" -> {
                 var words=value.split("\\s+",3);
-                if(words.length<2)throw new IllegalArgumentException("用法 /kiko task retries 任务编号 重试次数 初次间隔秒数 [替代方案]");
+                if(words.length<2)throw new IllegalArgumentException("用法 /kiko task retries 任务编号 重试次数 初次间隔游戏秒数 [替代方案]");
                 args.addProperty("retry_limit",Integer.parseInt(words[0]));
                 args.addProperty("retry_seconds",Integer.parseInt(words[1]));
                 if(words.length==3)args.addProperty("fallback",words[2]);
@@ -136,11 +136,12 @@ final class AgentRuleCommands {
             for(var r:AgentRules.rules(array.toString()))message.append("\n  ").append(r.label())
                 .append(AgentRules.FLAGS.contains(r.type())?"":" "+AgentRules.symbol(r.op())+" "+r.value());
         }
-        if(num(task,"deadline")>0)message.append("\n截止时间 · ").append(AgentSchedule.show(num(task,"deadline")));
+        long tick=num(task,"game_tick");
+        if(num(task,"deadline_tick")>0)message.append("\n等待超时 · ").append(GameTicks.remaining(num(task,"deadline_tick"),tick));
         if(str(task,"kind").equals("task"))message.append("\n自动重试 ").append(num(task,"retries")).append("/").append(num(task,"retry_limit"))
-            .append(" · 首次间隔 ").append(num(task,"retry_seconds")).append(" 秒");
-        if(AgentTaskState.VERIFYING.code.equals(str(task,"state")) && num(task,"probe_after")>0)
-            message.append("\n下次复查 · ").append(AgentSchedule.show(num(task,"probe_after")));
+            .append(" · 首次间隔 ").append(num(task,"retry_seconds")).append(" 游戏秒");
+        if(AgentTaskState.VERIFYING.code.equals(str(task,"state")) && num(task,"probe_after_tick")>0)
+            message.append("\n下次复查 · ").append(GameTicks.remaining(num(task,"probe_after_tick"),tick));
         if(!str(task,"fallback").isBlank())message.append("\n替代方案 · ").append(str(task,"fallback"));
         for(String key:List.of("wait_result","check_result"))if(task.has(key))
             message.append("\n实测 · ").append(str(task.getAsJsonObject(key),"detail"));

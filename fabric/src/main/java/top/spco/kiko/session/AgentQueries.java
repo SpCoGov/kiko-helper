@@ -54,7 +54,7 @@ final class AgentQueries {
         var args = new ArrayList<Object>(List.of(owner, owner, owner, owner));
         if (tasks) {
             switch (str(p, "view")) {
-                case "timers" -> filter += " AND (wake>0 OR start_at!='' OR repeat_seconds>0 OR state IN ('waiting_condition','verifying')"
+                case "timers" -> filter += " AND (wake>0 OR wake_tick>0 OR start_at!='' OR repeat_seconds>0 OR state IN ('waiting_condition','verifying')"
                     + " OR (state='paused' AND suspended_state IN ('waiting_condition','verifying'))"
                     + " OR failure_kind='wait_timeout' OR (kind='chat' AND state='waiting'))";
                 case "roots" -> filter += " AND parent=0";
@@ -101,6 +101,7 @@ final class AgentQueries {
         var result = db.one("SELECT count(*) total" + from, args.toArray());
         result.addProperty("server_time", db.now());
         if (tasks) {
+            result.addProperty("game_tick", db.tick());
             result.addProperty("zone", AgentSchedule.zoneName());
             result.addProperty("pending", num(db.one("SELECT count(*) n FROM agent_questions WHERE state='pending'"), "n"));
         }
@@ -123,6 +124,7 @@ final class AgentQueries {
      */
     JsonObject task(long id) throws SQLException {
         var t = db.taskRow(id);
+        t.addProperty("game_tick", db.tick());
         unpackTask(t);
         describePlan(t);
         t.add("steps", db.rows("SELECT pos,text,done FROM task_steps WHERE task=? ORDER BY pos", id));

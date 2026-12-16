@@ -293,13 +293,16 @@ public final class AgentGameTest {
         back.call("pause_parallel", "task_checkpoint", checkpoint);
         until("idle after both jobs", () -> !chats.hasActiveWork() && KikoPlayer.online(server) == null);
         check(str(db.call(actor,"task",query), "state").equals("paused"), "paused job must stay paused");
-        var later = db.call(actor, "create", args("title:'唤醒检查',goal:'后台唤醒',acceptance:'清点',offline:true,seconds:2"));
+        var later = onServer(() -> db.call(actor, "create",
+            args("title:'唤醒检查',goal:'后台唤醒',acceptance:'清点',offline:true,seconds:10")));
         check(str(later, "state").equals("waiting"), "timer was not waiting");
-        int start = onServer(server::getTickCount);
-        until("no idle respawn", () -> server.getTickCount() > start + 110);
+        long due = num(later, "wake_tick");
+        check(due - num(later, "game_tick") == 200, "10 game seconds must span 200 ticks");
+        until("no idle respawn", () -> server.overworld().getGameTime() >= due - 90);
         check(onServer(() -> KikoPlayer.online(server) == null), "maintenance woke a future task");
         var wake = model.chat("background wake from idle");
-        check(onServer(() -> KikoPlayer.online(server) != null), "due task did not log in");
+        check(onServer(() -> server.overworld().getGameTime() >= due && KikoPlayer.online(server) != null),
+            "timer logged in before its game tick or failed to wake");
         onServer(() -> {
             var player = KikoPlayer.online(server);
             player.teleportTo(2.5, 20, 31.5);

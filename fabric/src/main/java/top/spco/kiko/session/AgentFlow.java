@@ -186,11 +186,12 @@ final class AgentFlow {
         var mode = mode(p);
         long seconds = number(p, "timeout_seconds", 0, 0, 315360000);
         var task = db.taskRow(id);
-        require(num(task, "wake") == 0 || num(task, "wake") <= db.now(), "此任务已定时，请在到期后设置条件等待。");
+        var wake = AgentWake.from(task);
+        require(!wake.scheduled() || wake.due(db.now(), db.tick()), "此任务已定时，请在到期后设置条件等待。");
         boolean paused = of(task) == PAUSED;
         String note = "等待" + (mode.equals("all") ? "全部" : "任一") + "条件满足。";
         states.waitFor(id, paused, checks.toString(), mode,
-            seconds > 0 ? db.now() + seconds * 1000 : 0, note, checkpoint);
+            GameTicks.target(db.tick(), seconds), note, checkpoint);
         db.log(id, by, "wait_until", note, excerpt(checks.toString()));
         plans.settle(id);
     }
@@ -203,9 +204,18 @@ final class AgentFlow {
      * @param state 条件等待或验收状态
      * @param rules 当前需要实测的规则
      * @param mode 条件组合方式，验收固定使用 {@code all}
-     * @param deadline 截止时间的 Unix 毫秒时间戳，零表示不限时
+     * @param deadline 等待截止的游戏刻，零表示不限时
      */
     record Probe(long task, long version, AgentTaskState state, List<Rule> rules, String mode, long deadline) {
+        /**
+         * 用同一游戏时钟检查发起采样和提交读数时是否超时。
+         * @param tick 当前累计游戏刻
+         * @return 已超过或到达截止刻时为真
+         */
+        boolean expired(long tick) {
+            return deadline > 0 && tick >= deadline;
+        }
+
         /**
          * 区分普通条件等待与交付验收。
          *
@@ -232,18 +242,19 @@ final class AgentFlow {
      * @throws SQLException 读取到期条件或验收规则失败
      */
     List<Probe> due() throws SQLException {
+        long tick = db.tick();
         var result = new ArrayList<Probe>();
         for (var e : db.rows("""
-            SELECT id,version,state,conditions,checks,wait_mode,deadline FROM tasks
-              WHERE state IN ('waiting_condition','verifying') AND checked=0 AND (probe_after<=? OR (deadline>0 AND deadline<=?))
+            SELECT id,version,state,conditions,checks,wait_mode,deadline_tick FROM tasks
+              WHERE state IN ('waiting_condition','verifying') AND checked=0 AND (probe_after_tick<=? OR (deadline_tick>0 AND deadline_tick<=?))
                 AND %s
-              ORDER BY (deadline>0 AND deadline<=?) DESC, probe_after, id LIMIT 24
-            """.formatted(AgentQueue.UNLOCKED), db.now(), db.now(), db.now())) {
+              ORDER BY (deadline_tick>0 AND deadline_tick<=?) DESC, probe_after_tick, id LIMIT 24
+            """.formatted(AgentQueue.UNLOCKED), tick, tick, tick)) {
             var t = e.getAsJsonObject();
             var state = of(t);
             boolean wait = state == WAITING_CONDITION;
             result.add(new Probe(num(t, "id"), num(t, "version"), state,
-                rules(str(t, wait ? "conditions" : "checks")), wait ? str(t, "wait_mode") : "all", wait ? num(t, "deadline") : 0));
+                rules(str(t, wait ? "conditions" : "checks")), wait ? str(t, "wait_mode") : "all", wait ? num(t, "deadline_tick") : 0));
         }
         return result;
     }
@@ -278,9 +289,10 @@ final class AgentFlow {
         var before = db.taskRow(id);
         String detail = excerpt(report.detail());
         if (probe.waiting()) {
-            boolean expired = probe.deadline > 0 && now >= probe.deadline;
+            long tick = db.tick();
+            boolean expired = probe.expired(tick);
             if (!expired && !report.passed()) {
-                states.observedWait(id, now + (probe.slow() ? 15000 : 1000), now, report.json(now));
+                states.observedWait(id, GameTicks.target(tick, probe.slow() ? 15 : 1), now, report.json(now));
                 return "";
             }
             var state = expired ? REVIEW : plans.incomplete(id) ? WAITING_CHILDREN : QUEUED;

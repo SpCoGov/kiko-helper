@@ -80,7 +80,7 @@ public final class AgentRegressionChecks {
     }
 
     private static void versions(Path file) throws Exception {
-        try(var db=new AgentStore(file,()->START)){
+        try(var db=new AgentStore(file,()->START,()->0)){
             for(String gate:List.of("paused:true","seconds:3600",CONDITION,"paused:false")){
                 long id=create(db,gate,gate+",nodes:["+NODE+"]");
                 long leaf=child(task(db,id));
@@ -113,9 +113,10 @@ public final class AgentRegressionChecks {
     }
 
     private static void holds(Path file) throws Exception {
+        var ticks=new AtomicLong(100);
         var time=new AtomicLong(START);
         long timed,conditional,manual,child;
-        try(var db=new AgentStore(file,time::get)){
+        try(var db=new AgentStore(file,time::get,ticks::get)){
             timed=create(db,"一小时","seconds:3600");
             conditional=create(db,"备货",CONDITION+",timeout_seconds:7200");
             manual=create(db,"只等手动","");
@@ -134,17 +135,19 @@ public final class AgentRegressionChecks {
                 call(db,id,"retry","reason:'已核实步骤'");
                 assert !eligible(db,id);
             }
-            assert num(task(db,timed),"wake")==START+3600000;
-            assert num(task(db,conditional),"deadline")==START+7200000;
+            assert num(task(db,timed),"wake_tick")==72100;
+            assert num(task(db,conditional),"deadline_tick")==144100;
             assert !eligible(db,child);
         }
-        try(var db=new AgentStore(file,time::get)){
+        try(var db=new AgentStore(file,time::get,ticks::get)){
             assert db.eligible().isEmpty();
             var p=db.dueProbes().getFirst();
             assert p.task()==conditional;
             db.sampled(p,AgentRules.evaluate(p.rules(),List.of(AgentRules.Reading.of(99)),"all"));
             assert !eligible(db,conditional);
             time.addAndGet(3600000);
+            assert !eligible(db,timed) && db.dueProbes().isEmpty();
+            ticks.addAndGet(72000);
             assert eligible(db,timed) && !eligible(db,conditional) && !eligible(db,child);
             var met=db.dueProbes().getFirst();
             db.sampled(met,AgentRules.evaluate(met.rules(),List.of(AgentRules.Reading.of(100)),"all"));
@@ -155,13 +158,14 @@ public final class AgentRegressionChecks {
     }
 
     private static void editHolds(Path file) throws Exception {
+        var ticks=new AtomicLong(100);
         var clock=new AtomicLong(START);
-        try(var db=new AgentStore(file,clock::get)){
+        try(var db=new AgentStore(file,clock::get,ticks::get)){
             long scheduled=create(db,"原计划","seconds:3600");
             long conditional=create(db,"原条件",CONDITION+",timeout_seconds:7300");
             long manual=create(db,"手动","");
             db.finish(start(db,manual),"waiting","手动唤醒",0,0);
-            clock.addAndGet(12500);
+            ticks.addAndGet(250);
             String edit="title:'编辑',goal:'新目标',acceptance:'复查库存',priority:2,seconds:0,schedule:'once',start_at:''";
             for(long id:List.of(scheduled,conditional,manual)){
                 call(db,id,"review","reason:'请复核'");
@@ -169,13 +173,13 @@ public final class AgentRegressionChecks {
                 call(db,id,"retry","reason:'已复核，继续原等待'");
                 assert !eligible(db,id):task(db,id);
             }
-            assert num(task(db,scheduled),"wake")==START+3600000;
-            assert num(task(db,conditional),"deadline")==START+7300000;
+            assert num(task(db,scheduled),"wake_tick")==72100;
+            assert num(task(db,conditional),"deadline_tick")==146100;
             assert db.dueProbes().getFirst().task()==conditional;
             rejected(()->call(db,conditional,"edit",edit.replace("seconds:0","seconds:120")));
             call(db,scheduled,"edit",edit.replace("seconds:0","seconds:120"));
-            assert num(task(db,scheduled),"wake")==clock.get()+120000;
-            clock.addAndGet(120000);
+            assert num(task(db,scheduled),"wake_tick")==ticks.get()+2400;
+            ticks.addAndGet(2400);
             assert eligible(db,scheduled) && !eligible(db,manual) && !eligible(db,conditional);
             call(db,manual,"wake","");
             assert eligible(db,manual);
@@ -183,9 +187,10 @@ public final class AgentRegressionChecks {
     }
 
     private static void completion(Path file) throws Exception {
+        var ticks=new AtomicLong(100);
         var time=new AtomicLong(START);
         long manual,background,verified,calendar;
-        try(var db=new AgentStore(file,time::get)){
+        try(var db=new AgentStore(file,time::get,ticks::get)){
             String edit="title:'交付',goal:'西站640',acceptance:'核实西站'";
             for(String choice:List.of("keep","clear","replace")){
                 long id=create(db,choice,"checks:["+RULE+"]");
@@ -211,7 +216,7 @@ public final class AgentRegressionChecks {
             db.sampled(p,AgentRules.evaluate(p.rules(),List.of(AgentRules.Reading.of(64)),"all"));
             for(long id:List.of(manual,background,verified)){
                 var saved=task(db,id);
-                assert str(saved,"state").equals("waiting") && num(saved,"wake")==START+60000;
+                assert str(saved,"state").equals("waiting") && num(saved,"wake_tick")==1300;
                 assert saved.getAsJsonArray("history").asList().stream()
                     .filter(e->str(e.getAsJsonObject(),"kind").equals("cycle")).count()==1;
                 rejected(()->call(db,id,"complete","reason:'重复提交'"));
@@ -227,7 +232,8 @@ public final class AgentRegressionChecks {
             assert str(call(db,once,"complete","reason:'确认送达'"),"state").equals("completed");
         }
         time.addAndGet(50000);
-        try(var db=new AgentStore(file,time::get)){
+        ticks.addAndGet(1200);
+        try(var db=new AgentStore(file,time::get,ticks::get)){
             assert db.eligible().size()==3 && !eligible(db,calendar);
             for(long id:List.of(manual,background,verified)){
                 var run=start(db,id);
@@ -238,7 +244,7 @@ public final class AgentRegressionChecks {
 
     private static void reservations(Path file) throws Exception {
         var time=new AtomicLong(START);
-        try(var db=new AgentStore(file,time::get)){
+        try(var db=new AgentStore(file,time::get,()->0)){
             var run=start(db,create(db,"取货",""));
             db.reserve(run,"barrel","glass",64,64);
             db.reserve(run,"barrel","diamond",30,30);
@@ -273,7 +279,7 @@ public final class AgentRegressionChecks {
         rejected(()->AgentQuestions.resolve(single,args("answer:'其他 '")));
         rejected(()->AgentQuestions.resolve(args("mode:'confirm'"),args("answer_format:'text',answer:'确认'")));
         var time=new AtomicLong(START);
-        try(var db=new AgentStore(file,time::get)){
+        try(var db=new AgentStore(file,time::get,()->0)){
             var memory=args("topic:'交付点',scope:'user',content:'默认东站',seconds:60");
             var m=db.call(OWNER,"remember",memory);
             var candidate=memory.deepCopy();
@@ -321,8 +327,9 @@ public final class AgentRegressionChecks {
     }
 
     private static void dispatch(Path file) throws Exception {
+        var ticks=new AtomicLong(100);
         var clock = new AtomicLong(START);
-        try(var db=new AgentStore(file,clock::get)){
+        try(var db=new AgentStore(file,clock::get,ticks::get)){
             AgentStateChecks.fixture(file, """
                 WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<1000)
                 INSERT INTO tasks(owner,name,chat,title,goal,acceptance,priority,offline,state,created,updated)
@@ -358,9 +365,13 @@ public final class AgentRegressionChecks {
             assert db.select(empty)==null && !db.renew(next);
             assert db.claim(num(sibling,"id"),num(sibling,"version"))==null;
             var chat=db.suspend(OWNER,null,"稍后继续",false,args("progress:'待处理',seconds:1"));
-            clock.addAndGet(1000);
+            clock.addAndGet(60000);
+            ticks.addAndGet(19);
+            var reachable=new AgentQueue.Audience(Set.of(),Set.of("alice"),"",0,0,"");
+            assert db.select(reachable)==null && db.claim(num(chat,"id"),num(chat,"version"))==null;
+            ticks.incrementAndGet();
             assert db.select(empty)==null;
-            assert num(db.select(new AgentQueue.Audience(Set.of(),Set.of("alice"),"",0,0,"")),"id")==num(chat,"id");
+            assert num(db.select(reachable),"id")==num(chat,"id");
         }
     }
 }

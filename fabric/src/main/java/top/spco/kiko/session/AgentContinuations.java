@@ -113,7 +113,7 @@ final class AgentContinuations {
         boolean asking = tool.equals("ask_user"), condition = tool.equals("wait_until");
         String progress = field(args, "progress", 1400, true);
         var questions = asking ? AgentQuestions.validate(args) : List.<JsonObject>of();
-        long wake = asking || condition ? 0 : AgentSchedule.wake(args, db.now());
+        var wake = asking || condition ? AgentWake.NONE : AgentSchedule.wake(args, db.now(), db.tick());
         var state = asking ? WAITING_USER : WAITING;
         long id;
         if (run == null) {
@@ -130,7 +130,8 @@ final class AgentContinuations {
             flow.startWait(id, args, actor.id(), progress);
             return id;
         }
-        String reason = asking ? "等待委托人回答。" : "将在 " + AgentSchedule.show(wake) + " 继续。";
+        String reason = asking ? "等待委托人回答。" : wake.tick() > 0
+            ? "等待 " + num(args, "seconds") + " 游戏秒后继续。" : "将在 " + AgentSchedule.show(wake.millis()) + " 继续。";
         states.suspend(id, state, wake, progress, reason);
         long chat = num(db.one("SELECT chat FROM tasks WHERE id=?", id), "chat");
         for (var q : questions) db.change("""

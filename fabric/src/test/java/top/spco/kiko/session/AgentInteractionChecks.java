@@ -61,6 +61,7 @@ final class AgentInteractionChecks {
         var b=new Actor("b","小周",42,9,false);
         var later=new Actor("a","小林",43,3,false);
         var now=new AtomicLong(at("2026-12-18T19:55"));
+        var ticks=new AtomicLong(100);
         var ask=json("""
             {"progress":"只差收货地址和材料，先复查库存","questions":[
               {"mode":"single","question":"送到哪里？","options":["北仓","南站"],"recommended":1,"reason":"北仓较近"},
@@ -72,7 +73,7 @@ final class AgentInteractionChecks {
         var wait=json("""
             {"progress":"等候结束，检查熔炉","seconds":300}
             """);
-        try(var store=new AgentStore(db,now::get)){
+        try(var store=new AgentStore(db,now::get,ticks::get)){
             var task=store.suspend(a,null,"送物资",true,ask);
             checkPrompts(task,a,b);
             assert store.pending("a").size()==2 && store.pending("b").isEmpty();
@@ -93,7 +94,7 @@ final class AgentInteractionChecks {
             var search=store.call(b,"tasks",json("{\"view\":\"questions\",\"q\":\"需要哪些\",\"owner\":\"*\"}"));
             assert num(search,"total")==1 && num(search,"pending")==1;
         }
-        try(var store=new AgentStore(db,now::get)){
+        try(var store=new AgentStore(db,now::get,ticks::get)){
             assert store.pending("a").size()==1;
             var t=store.call(Actor.web(),"answer",json("{\"id\":2,\"answer\":\"1, 3\"}"));
             assert num(t,"chat")==41 && str(t,"state").equals("queued");
@@ -103,11 +104,14 @@ final class AgentInteractionChecks {
             store.suspend(a,run,"",false,wait);
             assert !store.valid(run);
             denied(()->store.suspend(a,run,"",true,ask));
-            now.addAndGet(299_999);
+            ticks.addAndGet(5999);
+            assert store.nextTick()==6100;
             assert store.eligible().isEmpty();
         }
-        try(var store=new AgentStore(db,now::get)){
-            now.incrementAndGet();
+        try(var store=new AgentStore(db,now::get,ticks::get)){
+            now.addAndGet(300_001);
+            assert store.eligible().isEmpty();
+            ticks.incrementAndGet();
             var due=store.eligible().get(0).getAsJsonObject();
             assert num(due,"chat")==41 && str(due,"kind").equals("chat");
             var run=store.claim(1,num(due,"version"));
@@ -116,18 +120,18 @@ final class AgentInteractionChecks {
             var paused=store.suspend(a,null,"继续",false,wait);
             var p=store.call(a,"pause",paused);
             var back=store.call(a,"resume",p);
-            assert num(back,"wake")==now.get()+300000 && store.eligible().isEmpty();
+            assert num(back,"wake_tick")==ticks.get()+6000 && store.eligible().isEmpty();
             var laterWait=json("{\"seconds\":60}");
             laterWait.addProperty("id",num(back,"id"));laterWait.addProperty("version",num(back,"version"));
             var newTime=store.call(a,"reschedule",laterWait);
-            assert num(newTime,"wake")==now.get()+60000;
+            assert num(newTime,"wake_tick")==ticks.get()+1200 && num(newTime,"wake")==0;
             denied(()->store.call(a,"reschedule",laterWait));
             var early=store.call(a,"wake",newTime);
             assert store.eligible().size()==1;
             var active=store.claim(2,num(early,"version"));
             assert active!=null;
         }
-        try(var store=new AgentStore(db,now::get)){
+        try(var store=new AgentStore(db,now::get,ticks::get)){
             assert store.eligible().isEmpty();
             assert str(store.call(a,"task",json("{\"id\":2}")),"state").equals("review");
             var plan=json("""
@@ -184,12 +188,12 @@ final class AgentInteractionChecks {
             assert store.recall(later,"称呼").contains("阿林") && !store.recall(b,"称呼").contains("阿林");
             var duration=new JsonObject();
             AgentSchedule.parseWait(duration,"5分钟");
-            assert AgentSchedule.wake(duration,now.get())==now.get()+300000;
+            assert AgentSchedule.wake(duration,now.get(),ticks.get()).tick()==ticks.get()+6000;
             AgentSchedule.parseWait(duration,"5m");
             assert num(duration,"seconds")==300;
             denied(()->AgentSchedule.parseWait(duration,"-3"));
-            denied(()->AgentSchedule.wake(json("{\"seconds\":0}"),now.get()));
-            denied(()->AgentSchedule.wake(json("{\"seconds\":30,\"start_at\":\"2027-02-10T16:50\"}"),now.get()));
+            denied(()->AgentSchedule.wake(json("{\"seconds\":0}"),now.get(),ticks.get()));
+            denied(()->AgentSchedule.wake(json("{\"seconds\":30,\"start_at\":\"2027-02-10T16:50\"}"),now.get(),ticks.get()));
         }
         try(var h=new KikoHistory(root.resolve("pinned.sqlite3"))){
             var old=h.active("a");

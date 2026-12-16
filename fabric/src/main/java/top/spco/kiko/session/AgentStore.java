@@ -146,14 +146,15 @@ public final class AgentStore implements AutoCloseable {
     private final AgentContinuations continuations;
 
     /**
-     * 使用系统时钟打开存档。自动补齐旧库字段，并在同一启动事务中恢复上次中断的执行。
+     * 使用系统时间和游戏时钟打开存档。自动补齐旧库字段，并在同一启动事务中恢复上次中断的执行。
      * <p>每个世界应复用一个实例。重新打开会按重启处理仍在运行的步骤。
      *
      * @param path 当前世界的 SQLite 任务库文件路径
+     * @param gameClock 当前存档的主世界累计游戏刻，打开时须已加载
      * @throws SQLException 打开、初始化或恢复任务库失败
      */
-    public AgentStore(Path path) throws SQLException {
-        this(path, System::currentTimeMillis);
+    public AgentStore(Path path, LongSupplier gameClock) throws SQLException {
+        this(path, System::currentTimeMillis, gameClock);
     }
 
     /**
@@ -161,10 +162,11 @@ public final class AgentStore implements AutoCloseable {
      *
      * @param path 当前世界的 SQLite 任务库文件路径
      * @param clock 提供 Unix 毫秒时间戳的时钟
+     * @param gameClock 提供主世界累计游戏刻的时钟
      * @throws SQLException 打开数据库、迁移表结构或恢复执行权失败
      */
-    AgentStore(Path path, LongSupplier clock) throws SQLException {
-        db = new AgentDatabase(path, clock);
+    AgentStore(Path path, LongSupplier clock, LongSupplier gameClock) throws SQLException {
+        db = new AgentDatabase(path, clock, gameClock);
         try {
             reservations = new AgentReservations(db);
             memories = new AgentMemories(db);
@@ -338,6 +340,15 @@ public final class AgentStore implements AutoCloseable {
             plans.startDue();
             return null;
         });
+    }
+
+    /**
+     * 查询常规轮询之间需要调度的目标游戏刻。
+     * @return 最近的未来目标刻，没有时为 {@link Long#MAX_VALUE}
+     * @throws SQLException 读取调度时间失败
+     */
+    synchronized long nextTick() throws SQLException {
+        return AgentQueue.nextTick(db);
     }
 
     /**
@@ -612,7 +623,7 @@ public final class AgentStore implements AutoCloseable {
      * @param next 请求的检查点状态码
      * @param progress 本步骤的实际进展
      * @param done 已完成的最后一个步骤序号，从一开始，零表示不推进
-     * @param seconds 等待时长，单位为秒，零表示不设定时唤醒
+     * @param seconds 等待时长，单位为游戏秒，零表示不设定时唤醒
      * @throws IllegalArgumentException 状态、进度、等待时长或交付条件无效
      * @throws AgentStore.Conflict 执行权已失效
      * @throws SQLException 读写当前存档的数据库失败
@@ -628,7 +639,7 @@ public final class AgentStore implements AutoCloseable {
      * @param next 请求的检查点状态码
      * @param progress 本步骤的实际进展
      * @param done 已完成的最后一个步骤序号，从一开始，零表示不推进
-     * @param seconds 等待时长，单位为秒，零表示不设定时唤醒
+     * @param seconds 等待时长，单位为游戏秒，零表示不设定时唤醒
      * @param lesson 待核实的经验摘要，空串表示没有经验
      * @return 处理后的状态码，可能是待核实、验收中或下一周期的等待状态
      * @throws IllegalArgumentException 状态、进度、等待时长或交付条件无效
@@ -794,17 +805,17 @@ public final class AgentStore implements AutoCloseable {
     }
 
     /**
-     * 将以秒为单位的相对时间转换为毫秒，并限制最大延迟。
+     * 校验用户指定的时长。任务和记忆分别按游戏刻和现实时间换算。
      *
      * @param p 调用方提交的参数对象
      * @param field 请求中保存秒数的字段名
-     * @return 延迟毫秒数，缺失时为零
+     * @return 延迟秒数，缺失时为零
      * @throws IllegalArgumentException 秒数不是整数或超出零至 315360000 的范围
      */
-    static long delay(JsonObject p, String field) {
+    static long delaySeconds(JsonObject p, String field) {
         long seconds = num(p, field);
         require(seconds >= 0 && seconds <= 315360000, "时间应为 0 到 315360000 秒。");
-        return seconds * 1000;
+        return seconds;
     }
 
     /**
